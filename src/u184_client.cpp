@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "u184_client.h"
+
+#include <algorithm>
+#include <string.h>
+
+namespace {
+
+constexpr uint8_t kMagic0 = 0x94;
+constexpr uint8_t kMagic1 = 0xc3;
+constexpr size_t kFrameHeaderSize = 4;
+constexpr size_t kMaxPhonePayload = 512;
+constexpr uint32_t kHandshakeSettleMs = 120;
+
+} // namespace
+
+void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
+{
+    Serial1.begin(baud, SERIAL_8N1, rxPin, txPin);
+    frameSize_ = 0;
+    nodeCount_ = 0;
+    configKnown_ = false;
+    sessionPasskey_.size = 0;
+    handshake_ = Handshake::Config;
+    setStatus("requesting config");
+    sendWantConfig(kConfigNonce);
+}
+
+bool U184Client::sendToRadio(const meshtastic_ToRadio &toRadio)
+{
+    uint8_t frame[kFrameBufferSize] = {kMagic0, kMagic1, 0, 0};
+    pb_ostream_t stream = pb_ostream_from_buffer(frame + kFrameHeaderSize, kMaxPhonePayload);
+    if (!pb_encode(&stream, meshtastic_ToRadio_fields, &toRadio)) {
+        setStatus("encode failed");
+        return false;
+    }
+    frame[2] = static_cast<uint8_t>(stream.bytes_written >> 8);
+    frame[3] = static_cast<uint8_t>(stream.bytes_written & 0xff);
+    return Serial1.write(frame, stream.bytes_written + kFrameHeaderSize) == stream.bytes_written + kFrameHeaderSize;
+}
+
+bool U184Client::sendWantConfig(uint32_t nonce)
+{
+    meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
+    toRadio.which_payload_variant = meshtastic_ToRadio_want_config_id_tag;
+    toRadio.want_config_id = nonce;
+    return sendToRadio(toRadio);
+}
+
+bool U184Client::sendHeartbeat()
+{
+    meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
+    toRadio.which_payload_variant = meshtastic_ToRadio_heartbeat_tag;
+    toRadio.heartbeat = meshtastic_Heartbeat_init_default;
+    return sendToRadio(toRadio);
+}
+
+bool U184Client::sendAdmin(const meshtastic_AdminMessage &admin, bool wantResponse)
+{
+    if (myNodeNum_ == 0) {
+        setStatus("node id unavailable");
+        return false;
+    }
+
+    meshtastic_MeshPacket packet = meshtastic_MeshPacket_init_default;
+    packet.from = 0;
+    packet.to = myNodeNum_;
+    packet.id = esp_random();
+    packet.channel = 0;
+    packet.want_ack = true;
+    packet.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    packet.decoded.portnum = meshtastic_PortNum_ADMIN_APP;
+    packet.decoded.want_response = wantResponse;
+    pb_ostream_t stream = pb_ostream_from_buffer(packet.decoded.payload.bytes, sizeof(packet.decoded.payload.bytes));
+    if (!pb_encode(&stream, meshtastic_AdminMessage_fields, &admin)) {
+        setStatus("admin encode failed");
+        return false;
+    }
+    packet.decoded.payload.size = stream.bytes_written;
+
+    meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
+    toRadio.which_payload_variant = meshtastic_ToRadio_packet_tag;
+    toRadio.packet = packet;
+    return sendToRadio(toRadio);
+}
+
+bool U184Client::requestSession()
+{
+    meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_default;
+    admin.which_payload_variant = meshtastic_AdminMessage_get_owner_request_tag;
+    admin.get_owner_request = true;
+    return sendAdmin(admin);
+}
+
+bool U184Client::requestNodes()
+{
+    if (!ready()) {
+        setStatus("not ready");
+        return false;
+    }
+    nodeCount_ = 0;
+    setStatus("refreshing nodes");
+    return sendWantConfig(kNodesNonce);
+}
+
+bool U184Client::sendText(const char *text)
+{
+    if (!ready() || text == nullptr || text[0] == '\0') {
+        setStatus("not ready");
+        return false;
+    }
+
+    meshtastic_MeshPacket packet = meshtastic_MeshPacket_init_default;
+    packet.id = esp_random();
+    packet.to = BROADCAST_ADDR;
+    packet.channel = 0;
+    packet.want_ack = true;
+    packet.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    packet.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+    const size_t length = std::min(strlen(text), sizeof(packet.decoded.payload.bytes));
+    memcpy(packet.decoded.payload.bytes, text, length);
+    packet.decoded.payload.size = length;
+
+    meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
+    toRadio.which_payload_variant = meshtastic_ToRadio_packet_tag;
+    toRadio.packet = packet;
+    const bool sent = sendToRadio(toRadio);
+    setStatus(sent ? "message queued" : "send failed");
+    return sent;
+}
+
+bool U184Client::applyCardputerCn36Profile()
+{
+    if (!ready() || !configKnown_ || sessionPasskey_.size != sizeof(sessionPasskey_.bytes)) {
+        setStatus("admin session unavailable");
+        return false;
+    }
+
+    meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_default;
+    admin.which_payload_variant = meshtastic_AdminMessage_set_config_tag;
+    admin.set_config.which_payload_variant = meshtastic_Config_lora_tag;
+    admin.set_config.payload_variant.lora = lora_;
+    admin.set_config.payload_variant.lora.region = meshtastic_Config_LoRaConfig_RegionCode_CN;
+    admin.set_config.payload_variant.lora.channel_num = 36;
+    admin.set_config.payload_variant.lora.use_preset = true;
+    admin.set_config.payload_variant.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST;
+    admin.session_passkey = sessionPasskey_;
+
+    const bool sent = sendAdmin(admin);
+    setStatus(sent ? "profile sent; rebooting" : "profile send failed");
+    if (sent) {
+        handshake_ = Handshake::Config;
+        handshakeDeadlineMs_ = millis() + 1200;
+    }
+    return sent;
+}
+
+void U184Client::loop(uint32_t now)
+{
+    while (Serial1.available()) {
+        if (frameSize_ == sizeof(frame_)) {
+            frameSize_ = 0;
+            setStatus("frame overflow");
+        }
+        frame_[frameSize_++] = static_cast<uint8_t>(Serial1.read());
+    }
+
+    while (frameSize_ >= kFrameHeaderSize) {
+        if (frame_[0] != kMagic0 || frame_[1] != kMagic1) {
+            memmove(frame_, frame_ + 1, --frameSize_);
+            continue;
+        }
+        const size_t length = (static_cast<size_t>(frame_[2]) << 8) | frame_[3];
+        if (length > kMaxPhonePayload) {
+            frameSize_ = 0;
+            setStatus("invalid frame");
+            break;
+        }
+        if (frameSize_ < length + kFrameHeaderSize) {
+            break;
+        }
+        consumeFrame(now, frame_ + kFrameHeaderSize, length);
+        const size_t remaining = frameSize_ - length - kFrameHeaderSize;
+        memmove(frame_, frame_ + length + kFrameHeaderSize, remaining);
+        frameSize_ = remaining;
+    }
+
+    if (handshake_ == Handshake::ConfigHeartbeat && now >= handshakeDeadlineMs_) {
+        sendHeartbeat();
+        handshake_ = Handshake::Nodes;
+        handshakeDeadlineMs_ = now + kHandshakeSettleMs;
+    } else if (handshake_ == Handshake::Nodes && handshakeDeadlineMs_ != 0 && now >= handshakeDeadlineMs_) {
+        handshakeDeadlineMs_ = 0;
+        nodeCount_ = 0;
+        sendWantConfig(kNodesNonce);
+    } else if (handshake_ == Handshake::Config && handshakeDeadlineMs_ != 0 && now >= handshakeDeadlineMs_) {
+        handshakeDeadlineMs_ = 0;
+        sendWantConfig(kConfigNonce);
+    }
+}
+
+void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t length)
+{
+    meshtastic_FromRadio fromRadio = meshtastic_FromRadio_init_default;
+    pb_istream_t stream = pb_istream_from_buffer(payload, length);
+    if (!pb_decode(&stream, meshtastic_FromRadio_fields, &fromRadio)) {
+        setStatus("decode failed");
+        return;
+    }
+
+    switch (fromRadio.which_payload_variant) {
+    case meshtastic_FromRadio_my_info_tag:
+        myNodeNum_ = fromRadio.my_info.my_node_num;
+        break;
+    case meshtastic_FromRadio_node_info_tag: {
+        const meshtastic_NodeInfo &source = fromRadio.node_info;
+        // Stage 1 emits our owner record. Stage 2 is the actual NodeDB stream.
+        if ((handshake_ == Handshake::Nodes || handshake_ == Handshake::Ready) && nodeCount_ < kMaxNodes) {
+            U184Node &node = nodes_[nodeCount_++];
+            node.nodeNum = source.num;
+            node.lastHeard = source.last_heard;
+            node.isMine = source.num == myNodeNum_;
+            if (source.has_user) {
+                snprintf(node.longName, sizeof(node.longName), "%s", source.user.long_name);
+                snprintf(node.shortName, sizeof(node.shortName), "%s", source.user.short_name);
+            }
+        }
+        break;
+    }
+    case meshtastic_FromRadio_config_tag:
+        if (fromRadio.config.which_payload_variant == meshtastic_Config_lora_tag) {
+            lora_ = fromRadio.config.payload_variant.lora;
+            configKnown_ = true;
+            char status[34] = {};
+            snprintf(status, sizeof(status), "LoRa r%u ch%u", static_cast<unsigned>(lora_.region),
+                     static_cast<unsigned>(lora_.channel_num));
+            setStatus(status);
+        }
+        break;
+    case meshtastic_FromRadio_packet_tag:
+        consumePacket(now, fromRadio.packet);
+        break;
+    case meshtastic_FromRadio_config_complete_id_tag:
+        if (fromRadio.config_complete_id == kConfigNonce) {
+            handshake_ = Handshake::ConfigHeartbeat;
+            handshakeDeadlineMs_ = now + kHandshakeSettleMs;
+        } else if (fromRadio.config_complete_id == kNodesNonce && handshake_ == Handshake::Nodes) {
+            handshake_ = Handshake::Session;
+            handshakeDeadlineMs_ = 0;
+            char status[34] = {};
+            snprintf(status, sizeof(status), "nodes %u; auth", static_cast<unsigned>(nodeCount_));
+            setStatus(status);
+            if (!requestSession()) {
+                setStatus("session request failed");
+            }
+        } else if (fromRadio.config_complete_id == kNodesNonce) {
+            setStatus("nodes refreshed");
+        }
+        break;
+    case meshtastic_FromRadio_rebooted_tag:
+        handshake_ = Handshake::Config;
+        handshakeDeadlineMs_ = now + 1200;
+        nodeCount_ = 0;
+        sessionPasskey_.size = 0;
+        setStatus("U184 rebooted");
+        break;
+    default:
+        break;
+    }
+}
+
+void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet)
+{
+    if (packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
+        return;
+    }
+    if (packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP ||
+        packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_COMPRESSED_APP) {
+        const size_t length = std::min(static_cast<size_t>(packet.decoded.payload.size), sizeof(latestText_) - 1);
+        memcpy(latestText_, packet.decoded.payload.bytes, length);
+        latestText_[length] = '\0';
+        snprintf(latestFrom_, sizeof(latestFrom_), "!%08lx", static_cast<unsigned long>(packet.from));
+        latestReceivedMs_ = now;
+        setStatus("message received");
+    } else if (packet.decoded.portnum == meshtastic_PortNum_ADMIN_APP) {
+        consumeAdmin(packet.decoded.payload);
+    }
+}
+
+void U184Client::consumeAdmin(const meshtastic_Data_payload_t &payload)
+{
+    meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_default;
+    pb_istream_t stream = pb_istream_from_buffer(payload.bytes, payload.size);
+    if (!pb_decode(&stream, meshtastic_AdminMessage_fields, &admin)) {
+        return;
+    }
+    if (admin.session_passkey.size == sizeof(sessionPasskey_.bytes)) {
+        sessionPasskey_ = admin.session_passkey;
+    }
+    if (admin.which_payload_variant == meshtastic_AdminMessage_get_owner_response_tag && sessionPasskey_.size != 0) {
+        handshake_ = Handshake::Ready;
+        setStatus("ready");
+    }
+}
+
+void U184Client::setStatus(const char *text)
+{
+    if (strcmp(lastStatus_, text) != 0) {
+        Serial.printf("[U184] %s\n", text);
+    }
+    snprintf(lastStatus_, sizeof(lastStatus_), "%s", text);
+}

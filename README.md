@@ -28,11 +28,24 @@ PlatformIO has no official StickS3 board ID in espressif32 6.7.0, so this projec
 
 ## Operation
 
-Boot opens passive USB bridge mode, so stock U184 RUI3 can be inventoried without unsolicited bytes. Hold A for 1.8 seconds to enter Meshtastic UI mode. There, tap A selects one of six canned messages; tap B queues it on primary channel. Hold B rotates send, received-message, and mesh-status pages.
+Boot opens portrait standalone mode. It power-cycles U184 Port C, performs Meshtastic's two-stage PhoneAPI handshake, reads the local node database and LoRa configuration, then obtains an in-memory Admin session key. It does not print or persist that key.
 
-Hold A for 1.8 seconds switches UI and USB bridge mode. Bridge mode exposes raw U184 serial over StickS3 USB CDC. Use Meshtastic Web Serial or CLI from Mac; close host client before returning to UI mode.
+The 135×240 vertical UI has four pages:
 
-Hold both buttons for three seconds opens recovery bridge mode. It forwards raw UART and sends no bytes until B is held for four seconds; that action writes AT+BOOT for stock RUI3 recovery. Do not use it when U184 runs Meshtastic. App never flashes, erases, or changes U184 configuration by itself. Each StickS3 boot power-cycles Port C for 500 ms, providing cable-only U184 reset recovery.
+| Page | Display | A tap | B tap | B hold |
+| --- | --- | --- | --- | --- |
+| Inbox | Latest received text | Next page | — | — |
+| Compose | Selected quick message | Next page | Queue broadcast on primary channel | Select next message |
+| Mesh | Local database and peer names | Next page | Refresh node database | — |
+| Settings | Current LoRa state and Cardputer profile | Next page | Apply armed profile | Arm/disarm profile |
+
+The only profile this UI writes is `CN`, `channel_num 36`, `LongFast`: effective frequency `478.875 MHz`, matching the configured Cardputer ADV. Applying requires B hold, then a separate B tap. The write preserves the existing primary-channel name and PSK, so it cannot silently join a different mesh. U184 normally reboots after this single LoRa config write.
+
+Hold A for 1.8 seconds opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI, including full owner/channel/module configuration that cannot be safely entered with two hardware buttons. Close that client before holding A again to return to standalone mode.
+
+While standalone mode is active, its USB CDC debug console accepts only `status`, `nodes`, and `send` followed by Enter. `send` queues the fixed broadcast `U184 link check`; it cannot edit configuration or keys. This exists for direct-cable development when physical buttons are inaccessible.
+
+Hold both buttons for three seconds opens recovery bridge mode. It forwards raw UART and sends no bytes until B is held for four seconds; that action writes `AT+BOOT` for a running stock RUI app only. Do not use it when U184 runs Meshtastic. A failed Meshtastic app cannot be forced into RUI with Port C alone; follow the separate U184 recovery flow rather than blindly sending bytes.
 
 ## Dependencies
 
