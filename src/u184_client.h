@@ -68,6 +68,7 @@ class U184Client {
     uint8_t queueFree() const { return queueFree_; }
     uint8_t queueMax() const { return queueMax_; }
     bool refreshingNodes() const { return nodeRefreshInProgress_; }
+    uint32_t nodeRevision() const { return nodeRevision_; }
 
   private:
     enum class Handshake : uint8_t { Idle, Config, ConfigHeartbeat, Nodes, Session, Ready };
@@ -75,6 +76,7 @@ class U184Client {
     static constexpr uint32_t kConfigNonce = 69420;
     static constexpr uint32_t kNodesNonce = 69421;
     static constexpr uint32_t kHeartbeatIntervalMs = 60000;
+    static constexpr uint32_t kConfigRetryDelayMs = 1200;
     static constexpr uint32_t kActiveWindowMs = 60UL * 60UL * 1000UL;
     static constexpr uint32_t kPlausibleEpoch = 1577836800UL;
     static constexpr size_t kFrameBufferSize = 516;
@@ -82,14 +84,14 @@ class U184Client {
 
     bool sendToRadio(const meshtastic_ToRadio &toRadio);
     bool sendWantConfig(uint32_t nonce);
-    bool sendHeartbeat();
+    bool sendHeartbeat(uint32_t now);
     bool sendAdmin(const meshtastic_AdminMessage &admin, bool wantResponse = true);
     bool requestSession();
     void consumeFrame(uint32_t now, const uint8_t *payload, size_t length);
     void consumePacket(uint32_t now, const meshtastic_MeshPacket &packet);
     void consumeAdmin(const meshtastic_Data_payload_t &payload);
     void setStatus(const char *text);
-    bool beginNodeRefresh();
+    void beginNodeRefresh();
     void commitNodeRefresh();
     void addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uint8_t &count);
     void markNodeLive(uint32_t nodeNum, uint32_t now);
@@ -105,6 +107,7 @@ class U184Client {
     U184Node stagedNodes_[kMaxNodes] = {};
     uint8_t stagedNodeCount_ = 0;
     bool nodeRefreshInProgress_ = false;
+    uint32_t nodeRevision_ = 0;
     bool initialNodeRefreshPending_ = false;
     uint32_t lastHeartbeatMs_ = 0;
     meshtastic_Config_LoRaConfig lora_ = meshtastic_Config_LoRaConfig_init_default;

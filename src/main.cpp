@@ -22,7 +22,15 @@ constexpr size_t kBridgeBurst = 192;
 constexpr uint8_t kChatRows = 4;
 constexpr uint8_t kTranscriptRows = 3;
 constexpr uint8_t kTemplateRows = 6;
+constexpr int16_t kStatusBarHeight = 14;
+constexpr int16_t kStatusTextX = 31;
+constexpr int16_t kBatteryWidth = 22;
+constexpr int16_t kPortraitWidth = 135;
+constexpr uint8_t kStatusTextMaxCharacters = 9; // "24/24 REC"
 constexpr uint16_t kFocusedRowColor = 0x0018;
+
+static_assert(kStatusTextX + kStatusTextMaxCharacters * 6 <= kPortraitWidth - kBatteryWidth - 2,
+              "Status text must fit beside battery icon");
 
 constexpr const char *kTemplates[] = {
     "OK",          "Received",    "On my way", "Need help",   "Please reply", "Range test",
@@ -34,37 +42,34 @@ enum class Mode : uint8_t { Ui, Bridge, Recovery };
 Mode mode = Mode::Ui;
 UiModel uiModel;
 U184Client u184;
+M5Canvas uiCanvas(&M5.Display);
 bool displayDirty = true;
 bool aHoldFired = false;
 bool bHoldFired = false;
 bool recoveryModeHoldFired = false;
 bool recoveryBootHoldFired = false;
-char previousStatus[34] = "";
 uint32_t lastDebugReportMs = 0;
 uint32_t lastStatusBarRefreshMs = 0;
 uint32_t lastNodeRefreshMs = 0;
 uint32_t lastBScrollMs = 0;
 uint32_t lastIncomingAlertMs = 0;
+uint32_t lastNodeRevision = 0;
+bool lastReadyState = false;
 uint8_t unreadMessages = 0;
 char debugCommand[20] = {};
 uint8_t debugCommandLength = 0;
 
-void copyText(char *destination, size_t size, const char *source)
-{
-    snprintf(destination, size, "%s", source == nullptr ? "" : source);
-}
-
 void text(int16_t x, int16_t y, const char *value, uint16_t color = TFT_WHITE, uint8_t size = 1)
 {
-    M5.Display.setTextSize(size);
-    M5.Display.setTextColor(color, TFT_BLACK);
-    M5.Display.setCursor(x, y);
-    M5.Display.print(value);
+    uiCanvas.setTextSize(size);
+    uiCanvas.setTextColor(color, TFT_BLACK);
+    uiCanvas.setCursor(x, y);
+    uiCanvas.print(value);
 }
 
 void line(int16_t y, uint16_t color = TFT_DARKGREY)
 {
-    M5.Display.drawFastHLine(0, y, M5.Display.width(), color);
+    uiCanvas.drawFastHLine(0, y, uiCanvas.width(), color);
 }
 
 void clippedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, uint8_t characters)
@@ -109,14 +114,9 @@ bool expectedRadioProfile()
            u184.primaryChannelMatchesLockedProfile();
 }
 
-bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active)
-{
-    return u184.targetAt(index, target, name, nameSize, active);
-}
-
 bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)
 {
-    return targetAt(uiModel.targetIndex(), target, name, nameSize, active);
+    return u184.targetAt(uiModel.targetIndex(), target, name, nameSize, active);
 }
 
 void syncUiModel()
@@ -145,48 +145,48 @@ const char *linkState()
 void drawBell(int16_t x, int16_t y, bool hasUnread)
 {
     const uint16_t color = hasUnread ? TFT_YELLOW : TFT_DARKGREY;
-    M5.Display.fillRoundRect(x + 2, y + 3, 8, 8, 3, color);
-    M5.Display.drawFastHLine(x + 1, y + 11, 10, color);
-    M5.Display.fillCircle(x + 6, y + 14, 1, color);
+    uiCanvas.fillRoundRect(x + 2, y + 2, 7, 7, 3, color);
+    uiCanvas.drawFastHLine(x + 1, y + 9, 10, color);
+    uiCanvas.fillCircle(x + 6, y + 11, 1, color);
 }
 
 void drawBattery(int16_t x, int16_t y, int32_t percentage)
 {
     const int32_t clamped = percentage < 0 ? 0 : (percentage > 100 ? 100 : percentage);
     const uint16_t color = clamped <= 15 ? TFT_RED : (clamped <= 35 ? TFT_YELLOW : TFT_GREEN);
-    M5.Display.drawRoundRect(x, y, 18, 10, 2, TFT_WHITE);
-    M5.Display.fillRect(x + 18, y + 3, 2, 4, TFT_WHITE);
+    uiCanvas.drawRoundRect(x, y, 18, 10, 2, TFT_WHITE);
+    uiCanvas.fillRect(x + 18, y + 3, 2, 4, TFT_WHITE);
     const int16_t fillWidth = static_cast<int16_t>((14 * clamped + 99) / 100);
     if (fillWidth > 0) {
-        M5.Display.fillRoundRect(x + 2, y + 2, fillWidth, 6, 1, color);
+        uiCanvas.fillRoundRect(x + 2, y + 2, fillWidth, 6, 1, color);
     }
 }
 
 void drawNodeIcon(int16_t x, int16_t y)
 {
-    M5.Display.fillCircle(x + 4, y + 4, 3, TFT_WHITE);
-    M5.Display.fillCircle(x + 11, y + 4, 3, TFT_WHITE);
-    M5.Display.fillRoundRect(x + 1, y + 8, 13, 5, 2, TFT_WHITE);
+    uiCanvas.fillCircle(x + 4, y + 4, 3, TFT_WHITE);
+    uiCanvas.fillCircle(x + 11, y + 4, 3, TFT_WHITE);
+    uiCanvas.fillRoundRect(x + 1, y + 8, 13, 5, 2, TFT_WHITE);
 }
 
 void drawStatusBar()
 {
-    M5.Display.fillRect(0, 0, M5.Display.width(), 20, TFT_DARKCYAN);
-    drawBell(2, 1, unreadMessages != 0);
-    drawNodeIcon(17, 2);
+    uiCanvas.fillRect(0, 0, uiCanvas.width(), kStatusBarHeight, TFT_DARKCYAN);
+    drawBell(1, 0, unreadMessages != 0);
+    drawNodeIcon(15, 0);
     const int32_t battery = M5.Power.getBatteryLevel();
     char value[16] = {};
     snprintf(value, sizeof(value), "%u/%u %s", static_cast<unsigned>(u184.activeNodeCount(millis())),
              static_cast<unsigned>(u184.targetCount() - 1), linkState());
-    text(33, 5, value, TFT_WHITE, 1);
-    drawBattery(M5.Display.width() - 22, 5, battery);
-    line(20, TFT_CYAN);
+    text(kStatusTextX, 2, value, TFT_WHITE, 1);
+    drawBattery(uiCanvas.width() - kBatteryWidth, 2, battery);
+    line(kStatusBarHeight - 1, TFT_CYAN);
 }
 
 void drawFooter(const char *left, const char *right)
 {
-    const int16_t bottom = M5.Display.height() - 25;
-    M5.Display.fillRect(0, bottom, M5.Display.width(), 25, TFT_DARKGREY);
+    const int16_t bottom = uiCanvas.height() - 25;
+    uiCanvas.fillRect(0, bottom, uiCanvas.width(), 25, TFT_DARKGREY);
     text(3, bottom + 3, left, TFT_WHITE, 1);
     text(3, bottom + 13, right, TFT_CYAN, 1);
 }
@@ -195,14 +195,7 @@ void drawChatList()
 {
     const uint8_t count = u184.targetCount();
     const uint8_t selected = uiModel.targetIndex();
-    uint8_t first = 0;
-    if (selected >= kChatRows) {
-        first = selected - kChatRows + 1;
-    }
-    const uint8_t maxFirst = count > kChatRows ? count - kChatRows : 0;
-    if (first > maxFirst) {
-        first = maxFirst;
-    }
+    const uint8_t first = firstVisibleIndex(selected, count, kChatRows);
 
     char title[32] = {};
     snprintf(title, sizeof(title), "CHATS  %u/%u", static_cast<unsigned>(selected + 1), static_cast<unsigned>(count));
@@ -216,12 +209,12 @@ void drawChatList()
         uint32_t target = MessageStore::kPrimaryTarget;
         char name[37] = {};
         bool active = false;
-        if (!targetAt(index, target, name, sizeof(name), active)) {
+        if (!u184.targetAt(index, target, name, sizeof(name), active)) {
             continue;
         }
         const bool focused = index == selected;
         if (focused) {
-            M5.Display.fillRoundRect(2, y - 3, M5.Display.width() - 4, 36, 3, kFocusedRowColor);
+            uiCanvas.fillRoundRect(2, y - 3, uiCanvas.width() - 4, 36, 3, kFocusedRowColor);
         }
         char rowTitle[30] = {};
         snprintf(rowTitle, sizeof(rowTitle), "%c %s%s", index == 0 ? '#' : '*', name, active ? "" : " (old)");
@@ -350,11 +343,7 @@ void drawNodeList()
 {
     const uint8_t count = u184.nodeCount();
     const uint8_t selected = uiModel.nodeIndex();
-    uint8_t first = selected >= kChatRows ? selected - kChatRows + 1 : 0;
-    const uint8_t maxFirst = count > kChatRows ? count - kChatRows : 0;
-    if (first > maxFirst) {
-        first = maxFirst;
-    }
+    const uint8_t first = firstVisibleIndex(selected, count, kChatRows);
 
     char title[22] = {};
     snprintf(title, sizeof(title), "N:%u  A:%u (<1h)", static_cast<unsigned>(count),
@@ -376,7 +365,7 @@ void drawNodeList()
         const bool focused = index == selected;
         const bool active = u184.nodeActive(index, millis());
         if (focused) {
-            M5.Display.fillRoundRect(2, y - 3, M5.Display.width() - 4, 36, 3, kFocusedRowColor);
+            uiCanvas.fillRoundRect(2, y - 3, uiCanvas.width() - 4, 36, 3, kFocusedRowColor);
         }
         char titleLine[30] = {};
         snprintf(titleLine, sizeof(titleLine), "%c %s", node->isMine ? '@' : '*', node->longName);
@@ -429,8 +418,9 @@ void drawNodeDetails()
         snprintf(hops, sizeof(hops), "Hops: %u", static_cast<unsigned>(node->hopsAway));
         text(5, 100, hops, TFT_LIGHTGREY, 1);
     }
-    text(5, 114, u184.nodeActive(uiModel.nodeIndex(), millis()) ? "Active: heard within 1 hour" : "Active: not heard in 1 hour",
-         u184.nodeActive(uiModel.nodeIndex(), millis()) ? TFT_GREEN : TFT_DARKGREY, 1);
+    const bool active = u184.nodeActive(uiModel.nodeIndex(), millis());
+    text(5, 114, active ? "Active: heard within 1 hour" : "Active: not heard in 1 hour",
+         active ? TFT_GREEN : TFT_DARKGREY, 1);
     if (node->hasPosition) {
         char position[31] = {};
         snprintf(position, sizeof(position), "Pos %.4f, %.4f", static_cast<double>(node->latitudeI) / 10000000.0,
@@ -460,7 +450,7 @@ void drawMessageBubble(int16_t y, const MessageRecord &message)
 {
     const uint16_t fill = message.outgoing ? TFT_DARKCYAN : TFT_DARKGREY;
     const uint16_t sender = message.outgoing ? TFT_CYAN : TFT_GREEN;
-    M5.Display.fillRoundRect(3, y, M5.Display.width() - 6, 43, 3, fill);
+    uiCanvas.fillRoundRect(3, y, uiCanvas.width() - 6, 43, 3, fill);
     char title[20] = {};
     snprintf(title, sizeof(title), "%s !%08lx", message.outgoing ? "ME" : "FROM", static_cast<unsigned long>(message.peer));
     text(7, y + 4, title, sender, 1);
@@ -506,17 +496,13 @@ void drawReplyComposer()
     text(4, 40, "SELECT CANNED TEXT", TFT_DARKGREY, 1);
     line(51);
     const uint8_t templateCount = sizeof(kTemplates) / sizeof(kTemplates[0]);
-    uint8_t first = uiModel.templateIndex() >= kTemplateRows ? uiModel.templateIndex() - kTemplateRows + 1 : 0;
-    const uint8_t maxFirst = templateCount > kTemplateRows ? templateCount - kTemplateRows : 0;
-    if (first > maxFirst) {
-        first = maxFirst;
-    }
+    const uint8_t first = firstVisibleIndex(uiModel.templateIndex(), templateCount, kTemplateRows);
     for (uint8_t rowIndex = 0; rowIndex < kTemplateRows && first + rowIndex < templateCount; ++rowIndex) {
         const uint8_t i = first + rowIndex;
         const int16_t y = 57 + rowIndex * 23;
         const bool selected = i == uiModel.templateIndex();
         if (selected) {
-            M5.Display.fillRoundRect(3, y - 2, M5.Display.width() - 6, 18, 3, kFocusedRowColor);
+            uiCanvas.fillRoundRect(3, y - 2, uiCanvas.width() - 6, 18, 3, kFocusedRowColor);
         }
         char row[26] = {};
         snprintf(row, sizeof(row), "%c %s", selected ? '>' : ' ', kTemplates[i]);
@@ -566,7 +552,7 @@ void drawRecovery()
 
 void drawUi()
 {
-    M5.Display.fillScreen(TFT_BLACK);
+    uiCanvas.fillScreen(TFT_BLACK);
     drawStatusBar();
     if (mode == Mode::Bridge) {
         drawBridge();
@@ -595,13 +581,15 @@ void drawUi()
             break;
         }
     }
-    copyText(previousStatus, sizeof(previousStatus), u184.lastStatus());
+    uiCanvas.pushSprite(0, 0);
     displayDirty = false;
 }
 
 void enterUiMode()
 {
     mode = Mode::Ui;
+    lastReadyState = false;
+    lastNodeRevision = 0;
     u184.begin(kU184RxPin, kU184TxPin, kU184Baud);
     displayDirty = true;
 }
@@ -666,9 +654,6 @@ void execute(UiAction action)
         }
         break;
     }
-    case UiAction::RefreshNodes:
-        u184.requestNodes();
-        break;
     case UiAction::OpenUsbBridge:
         enterRawBridge(Mode::Bridge);
         return;
@@ -840,7 +825,9 @@ void setup()
     M5.begin(config);
     M5.Speaker.setVolume(64);
     M5.Display.setRotation(0);
-    M5.Display.setTextWrap(false, false);
+    uiCanvas.setColorDepth(16);
+    uiCanvas.createSprite(M5.Display.width(), M5.Display.height());
+    uiCanvas.setTextWrap(false, false);
     Serial.begin(115200);
 
     // Port C is U184's only accessible reset path in this installation.
@@ -865,18 +852,24 @@ void loop()
             displayDirty = true;
         }
         syncUiModel();
+        if (u184.ready() != lastReadyState) {
+            lastReadyState = u184.ready();
+            displayDirty = true;
+        }
+        if (u184.nodeRevision() != lastNodeRevision) {
+            lastNodeRevision = u184.nodeRevision();
+            displayDirty = true;
+        }
         if (u184.refreshingNodes()) {
             // Start next periodic refresh 30 seconds after this snapshot has
             // finished, not from its initial request time.
             lastNodeRefreshMs = now;
         } else if (u184.ready() && static_cast<uint32_t>(now - lastNodeRefreshMs) >= kNodeRefreshIntervalMs) {
-            if (u184.requestNodes()) {
-                displayDirty = true;
-            }
+            u184.requestNodes();
         }
         pollDebugCommand();
         reportDebugStatus(now);
-        if (static_cast<uint32_t>(now - lastStatusBarRefreshMs) >= 15000) {
+        if (static_cast<uint32_t>(now - lastStatusBarRefreshMs) >= kNodeRefreshIntervalMs) {
             lastStatusBarRefreshMs = now;
             displayDirty = true;
         }
@@ -884,9 +877,6 @@ void loop()
         pumpBridge();
     }
 
-    if (strcmp(previousStatus, u184.lastStatus()) != 0) {
-        displayDirty = true;
-    }
     if (displayDirty) {
         drawUi();
     }

@@ -72,6 +72,11 @@ int main()
     describeChannel("", testPsk, sizeof(testPsk), channelName, sizeof(channelName), fingerprint, sizeof(fingerprint));
     assert(strcmp(channelName, "default") == 0);
 
+    assert(firstVisibleIndex(0, 0, 4) == 0);
+    assert(firstVisibleIndex(0, 4, 4) == 0);
+    assert(firstVisibleIndex(4, 5, 4) == 1);
+    assert(firstVisibleIndex(7, 8, 4) == 4);
+
     UiModel model;
     model.setTargetCount(5); // primary channel plus four remote nodes
     model.setNodeCount(4);   // local U184 plus three remote nodes

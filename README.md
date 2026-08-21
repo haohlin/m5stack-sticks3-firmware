@@ -30,24 +30,26 @@ PlatformIO has no official StickS3 board ID in espressif32 6.7.0, so this projec
 
 Boot opens portrait standalone mode. It power-cycles U184 Port C, performs Meshtastic's two-stage PhoneAPI handshake, reads the local node database and LoRa configuration, then obtains an in-memory Admin session key. It does not print or persist that key.
 
-The 135×240 vertical UI is a black-box messenger. Persistent top bar shows a bell plus unread count, discovered/active remote-node count, U184 link state, and battery percentage. Incoming text plays a short low-volume speaker chime and lights the bell until a conversation is opened.
+The 135×240 vertical UI is a black-box messenger. Its 14-pixel persistent top bar shows a bell, active/known remote-node count, U184 link state, and battery icon. Incoming text is rendered immediately, plays a short low-volume speaker chime, and lights the bell until a conversation is opened.
+
+Node discovery is automatic: one snapshot after boot, then background snapshots every 30 seconds. A snapshot is staged off-screen and only changes the display after its complete node database differs. There is no normal-UI refresh action.
 
 Short A cycles root tabs: `Chats → Mesh → Radio`. Root Chats gives a current-message summary; B opens one scrollable chat list. That list puts the primary channel first and every remote node below it. Each row shows its newest text preview and activity state. This avoids a separate node/channel navigation maze.
 
 | View | A tap | B tap | A hold | B hold |
 | --- | --- | --- | --- | --- |
 | Root Chats | Next tab | Open combined chat list | USB bridge | — |
-| Root Mesh | Next tab | Refresh nodes | USB bridge | — |
+| Root Mesh | Next tab | Open node list | USB bridge | — |
 | Root Radio | Next tab | — | USB bridge | — |
-| Combined chat list | Open focused transcript | Scroll primary/node rows | Back to root | Direct reply focused row |
-| Transcript | Open reply picker | Scroll message history, newest first | Back to chat list | Reply shortcut |
-| Reply picker | Send highlighted text | Next canned text | Cancel, preserve draft choice | Send highlighted text |
+| Combined chat list | Open focused transcript | Scroll primary/node rows | Back to root | Fast scroll |
+| Transcript | Open reply picker | Scroll message history, newest first | Back to chat list | Fast scroll |
+| Reply picker | Send highlighted text | Next canned text | Cancel, preserve draft choice | Fast scroll |
 
 Selecting primary channel broadcasts; selecting a remote node sends direct text and requests acknowledgement. The transcript retains 32 messages in StickS3 RAM for current boot; it is not written to U184 or storage.
 
 The compiled profile is `CN`, slot `0`, frequency override `478.875 MHz`, `LongFast`, RX boosted gain, hop limit `7`, primary `mesh-HZW` with default key byte `0x01`, and **19 dBm** transmit power. U184-CN470 hardware is rated for 22 dBm, but Meshtastic's CN regional profile clamps unlicensed runtime power to 19 dBm; 19 dBm is therefore the real locked on-air value. The normal UI cannot change this profile.
 
-Hold A for 2 seconds on any root tab opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI. This is the only supported route for future developer configuration changes. Close that client before holding A again to return to standalone mode.
+Hold A for 1 second on any root tab opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI. This is the only supported route for future developer configuration changes. Close that client before holding A again to return to standalone mode.
 
 While standalone mode is active, its USB CDC developer console accepts `status`, `nodes`, `send`, `apply-profile`, and `cycle-u184` followed by Enter. `apply-profile` writes locked compiled profile. It is a developer recovery/configuration action, not exposed in normal UI.
 

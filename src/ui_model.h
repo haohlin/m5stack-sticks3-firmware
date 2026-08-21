@@ -18,9 +18,20 @@ enum class UiAction : uint8_t {
     OpenConversation,
     OpenReplyComposer,
     SendSelectedTemplate,
-    RefreshNodes,
     OpenUsbBridge,
 };
+
+// Keeps a selected list row visible without duplicating scroll-window math in
+// each renderer. `selected` is already clamped by UiModel.
+inline uint8_t firstVisibleIndex(uint8_t selected, uint8_t count, uint8_t visibleRows)
+{
+    if (visibleRows == 0 || count <= visibleRows || selected < visibleRows) {
+        return 0;
+    }
+    const uint8_t first = selected - visibleRows + 1;
+    const uint8_t maxFirst = count - visibleRows;
+    return first > maxFirst ? maxFirst : first;
+}
 
 class UiModel {
   public:

@@ -30,6 +30,7 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     nodeCount_ = 0;
     stagedNodeCount_ = 0;
     nodeRefreshInProgress_ = false;
+    nodeRevision_ = 0;
     initialNodeRefreshPending_ = false;
     lastHeartbeatMs_ = 0;
     configKnown_ = false;
@@ -72,14 +73,14 @@ bool U184Client::sendWantConfig(uint32_t nonce)
     return sendToRadio(toRadio);
 }
 
-bool U184Client::sendHeartbeat()
+bool U184Client::sendHeartbeat(uint32_t now)
 {
     meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
     toRadio.which_payload_variant = meshtastic_ToRadio_heartbeat_tag;
     toRadio.heartbeat = meshtastic_Heartbeat_init_default;
     const bool sent = sendToRadio(toRadio);
     if (sent) {
-        lastHeartbeatMs_ = millis();
+        lastHeartbeatMs_ = now;
     }
     return sent;
 }
@@ -328,7 +329,7 @@ bool U184Client::applyLockedProfile()
     setStatus(sent ? "locked profile applied" : "profile sync failed");
     if (sent) {
         handshake_ = Handshake::Config;
-        handshakeDeadlineMs_ = millis() + 1200;
+        handshakeDeadlineMs_ = millis() + kConfigRetryDelayMs;
     }
     return sent;
 }
@@ -369,11 +370,11 @@ void U184Client::loop(uint32_t now)
     }
 
     if (ready() && static_cast<uint32_t>(now - lastHeartbeatMs_) >= kHeartbeatIntervalMs) {
-        sendHeartbeat();
+        sendHeartbeat(now);
     }
 
     if (handshake_ == Handshake::ConfigHeartbeat && now >= handshakeDeadlineMs_) {
-        sendHeartbeat();
+        sendHeartbeat(now);
         handshake_ = Handshake::Nodes;
         handshakeDeadlineMs_ = now + kHandshakeSettleMs;
     } else if (handshake_ == Handshake::Nodes && handshakeDeadlineMs_ != 0 && now >= handshakeDeadlineMs_) {
@@ -467,7 +468,7 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
         break;
     case meshtastic_FromRadio_rebooted_tag:
         handshake_ = Handshake::Config;
-        handshakeDeadlineMs_ = now + 1200;
+        handshakeDeadlineMs_ = now + kConfigRetryDelayMs;
         myNodeNum_ = 0;
         nodeCount_ = 0;
         stagedNodeCount_ = 0;
@@ -521,12 +522,11 @@ void U184Client::consumeAdmin(const meshtastic_Data_payload_t &payload)
     }
 }
 
-bool U184Client::beginNodeRefresh()
+void U184Client::beginNodeRefresh()
 {
     stagedNodeCount_ = 0;
     memset(stagedNodes_, 0, sizeof(stagedNodes_));
     nodeRefreshInProgress_ = true;
-    return true;
 }
 
 void U184Client::commitNodeRefresh()
@@ -545,9 +545,14 @@ void U184Client::commitNodeRefresh()
             }
         }
     }
+    const bool changed = nodeCount_ != stagedNodeCount_ ||
+                         memcmp(nodes_, stagedNodes_, sizeof(U184Node) * stagedNodeCount_) != 0;
     memcpy(nodes_, stagedNodes_, sizeof(nodes_));
     nodeCount_ = stagedNodeCount_;
     nodeRefreshInProgress_ = false;
+    if (changed) {
+        ++nodeRevision_;
+    }
 }
 
 void U184Client::addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uint8_t &count)
@@ -567,7 +572,7 @@ void U184Client::addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uin
     }
     const uint32_t lastLivePacketMs = nodes[index].lastLivePacketMs;
     U184Node &node = nodes[index];
-    node = U184Node{};
+    memset(&node, 0, sizeof(node));
     node.lastLivePacketMs = lastLivePacketMs;
     node.nodeNum = source.num;
     node.lastHeard = source.last_heard;
