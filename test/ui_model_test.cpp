@@ -73,59 +73,60 @@ int main()
     assert(strcmp(channelName, "default") == 0);
 
     UiModel model;
-    model.setTargetCount(4); // primary channel plus three remote nodes
-    model.setMessageCount(3);
+    model.setTargetCount(5); // primary channel plus four remote nodes
+    model.setSelectedMessageCount(4);
 
-    assert(model.page() == UiPage::Inbox);
+    // Root uses A for tabs and B for contextual entry; primary channel remains
+    // index zero in the one combined chat list.
+    assert(model.page() == UiPage::Chats);
     assert(model.level() == UiLevel::Root);
-    assert(model.tapA() == UiAction::None);
-    assert(model.page() == UiPage::Targets);
-    assert(model.targetIndex() == 0); // primary channel is always first
-
+    assert(model.tapB() == UiAction::OpenChatList);
+    assert(model.level() == UiLevel::ChatList);
+    assert(model.targetIndex() == 0);
     assert(model.tapB() == UiAction::None);
     assert(model.targetIndex() == 1);
-    assert(model.holdB() == UiAction::OpenTarget);
-    assert(model.level() == UiLevel::TargetActions);
-    assert(model.targetAction() == TargetAction::ViewMessages);
-
     assert(model.tapB() == UiAction::None);
-    assert(model.targetAction() == TargetAction::SendMessage);
-    assert(model.holdB() == UiAction::OpenCannedMessages);
-    assert(model.level() == UiLevel::CannedMessages);
+    assert(model.targetIndex() == 2);
+    assert(model.tapA() == UiAction::OpenConversation);
+    assert(model.level() == UiLevel::Conversation);
+    assert(model.messageIndex() == 0);
+
+    // Conversation is a scrollable transcript; A selects reply, B scrolls.
+    assert(model.tapB() == UiAction::None);
+    assert(model.messageIndex() == 1);
+    assert(model.tapA() == UiAction::OpenReplyComposer);
+    assert(model.level() == UiLevel::ReplyComposer);
     assert(model.templateIndex() == 0);
     assert(model.tapB() == UiAction::None);
     assert(model.templateIndex() == 1);
-    assert(model.holdB() == UiAction::SendSelectedTemplate);
-
-    assert(model.tapA() == UiAction::None);
-    assert(model.level() == UiLevel::TargetActions);
-    assert(model.targetAction() == TargetAction::SendMessage);
-    assert(model.tapA() == UiAction::None);
-    assert(model.level() == UiLevel::Root);
-    assert(model.page() == UiPage::Targets);
-
-    assert(model.holdB() == UiAction::OpenTarget);
-    assert(model.holdB() == UiAction::OpenConversation);
+    assert(model.tapA() == UiAction::SendSelectedTemplate);
+    model.finishReply();
     assert(model.level() == UiLevel::Conversation);
     assert(model.messageIndex() == 0);
-    assert(model.tapB() == UiAction::None);
-    assert(model.messageIndex() == 1);
-    assert(model.holdB() == UiAction::OpenMessage);
-    assert(model.level() == UiLevel::MessageDetail);
-    assert(model.tapA() == UiAction::None);
-    assert(model.level() == UiLevel::Conversation);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::ChatList);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::Root);
+    assert(model.page() == UiPage::Chats);
+
+    // B hold from a row is direct-reply shortcut; A hold cancels to that row.
+    assert(model.tapB() == UiAction::OpenChatList);
+    assert(model.holdB() == UiAction::OpenReplyComposer);
+    assert(model.level() == UiLevel::ReplyComposer);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::ChatList);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::Root);
 
     assert(model.tapA() == UiAction::None);
-    assert(model.level() == UiLevel::TargetActions);
-    assert(model.tapA() == UiAction::None);
-    assert(model.level() == UiLevel::Root);
+    assert(model.page() == UiPage::Mesh);
+    assert(model.tapB() == UiAction::RefreshNodes);
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Radio);
-    // Radio is read-only in normal use. Locked values can only change over USB.
+    // Radio remains read-only. Locked values change only over USB.
     assert(model.holdB() == UiAction::None);
     assert(model.tapB() == UiAction::None);
-
     assert(model.tapA() == UiAction::None);
-    assert(model.page() == UiPage::Inbox);
+    assert(model.page() == UiPage::Chats);
     assert(model.holdA() == UiAction::OpenUsbBridge);
 }

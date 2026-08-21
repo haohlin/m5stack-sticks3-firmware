@@ -54,7 +54,9 @@ class MessageStore {
     const MessageRecord *newest() const { return newestAt(0); }
 
   private:
-    static constexpr uint8_t kCapacity = 12;
+    // Enough for a useful scrollback on this small host, without writing any
+    // private message content to U184 flash or StickS3 storage.
+    static constexpr uint8_t kCapacity = 32;
 
     void add(uint32_t target, uint32_t peer, const char *text, uint32_t receivedAtMs, bool outgoing)
     {

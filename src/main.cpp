@@ -17,6 +17,9 @@ constexpr uint32_t kHoldMs = 2000;
 constexpr uint32_t kRecoveryModeHoldMs = 3000;
 constexpr uint32_t kRecoveryBootHoldMs = 4000;
 constexpr size_t kBridgeBurst = 192;
+constexpr uint8_t kChatRows = 4;
+constexpr uint8_t kTranscriptRows = 3;
+constexpr uint16_t kFocusedRowColor = 0x0018;
 
 constexpr const char *kTemplates[] = {
     "OK", "Received", "On my way", "Need help", "Please reply", "Range test",
@@ -58,6 +61,19 @@ void line(int16_t y, uint16_t color = TFT_DARKGREY)
     M5.Display.drawFastHLine(0, y, M5.Display.width(), color);
 }
 
+void clippedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, uint8_t characters)
+{
+    char clipped[32] = {};
+    const char *source = value == nullptr ? "" : value;
+    const size_t sourceLength = strlen(source);
+    const size_t length = sourceLength > characters ? characters : sourceLength;
+    memcpy(clipped, source, length);
+    if (sourceLength > characters && characters > 1) {
+        clipped[characters - 1] = '.';
+    }
+    text(x, y, clipped, color, size);
+}
+
 void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, uint8_t lines)
 {
     const uint8_t charsPerLine = size == 1 ? 20 : 10;
@@ -74,19 +90,6 @@ void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_
     }
 }
 
-const char *pageName(UiPage page)
-{
-    switch (page) {
-    case UiPage::Inbox:
-        return "INBOX";
-    case UiPage::Targets:
-        return "NODES";
-    case UiPage::Radio:
-        return "RADIO";
-    }
-    return "U184";
-}
-
 bool expectedRadioProfile()
 {
     const CardputerRadioProfile profile = cardputerRadioProfile();
@@ -100,9 +103,14 @@ bool expectedRadioProfile()
            u184.primaryChannelMatchesLockedProfile();
 }
 
+bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active)
+{
+    return u184.targetAt(index, target, name, nameSize, active);
+}
+
 bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)
 {
-    return u184.targetAt(uiModel.targetIndex(), target, name, nameSize, active);
+    return targetAt(uiModel.targetIndex(), target, name, nameSize, active);
 }
 
 void syncUiModel()
@@ -111,22 +119,40 @@ void syncUiModel()
     uint32_t target = MessageStore::kPrimaryTarget;
     char name[37] = {};
     bool active = false;
-    if (uiModel.page() == UiPage::Targets) {
-        selectedTarget(target, name, sizeof(name), active);
+    if (selectedTarget(target, name, sizeof(name), active)) {
+        uiModel.setSelectedMessageCount(u184.messageCountForTarget(target));
     }
-    uiModel.setMessageCount(u184.messageCountForTarget(target));
+}
+
+const char *linkState()
+{
+    if (mode == Mode::Bridge) {
+        return "RAW";
+    }
+    if (mode == Mode::Recovery) {
+        return "REC";
+    }
+    return u184.ready() ? "OK" : "..";
+}
+
+void drawBell(int16_t x, int16_t y, bool hasUnread)
+{
+    const uint16_t color = hasUnread ? TFT_YELLOW : TFT_DARKGREY;
+    M5.Display.fillRoundRect(x + 2, y + 3, 8, 8, 3, color);
+    M5.Display.drawFastHLine(x + 1, y + 11, 10, color);
+    M5.Display.fillCircle(x + 6, y + 14, 1, color);
 }
 
 void drawStatusBar()
 {
     M5.Display.fillRect(0, 0, M5.Display.width(), 20, TFT_DARKCYAN);
+    drawBell(2, 1, unreadMessages != 0);
     const int32_t battery = M5.Power.getBatteryLevel();
-    char value[24] = {};
-    snprintf(value, sizeof(value), "U%u N%u/%u B%d", static_cast<unsigned>(unreadMessages),
-             static_cast<unsigned>(u184.targetCount() - 1), static_cast<unsigned>(u184.activeNodeCount()),
+    char value[26] = {};
+    snprintf(value, sizeof(value), "%02u N%u/%u U:%s B:%d%%", static_cast<unsigned>(unreadMessages),
+             static_cast<unsigned>(u184.targetCount() - 1), static_cast<unsigned>(u184.activeNodeCount()), linkState(),
              static_cast<int>(battery < 0 ? 0 : battery));
-    text(3, 5, value, TFT_WHITE, 1);
-    text(107, 5, u184.ready() ? "OK" : "..", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
+    text(15, 5, value, TFT_WHITE, 1);
     line(20, TFT_CYAN);
 }
 
@@ -138,96 +164,157 @@ void drawFooter(const char *left, const char *right)
     text(3, bottom + 13, right, TFT_CYAN, 1);
 }
 
-void drawRootInbox()
+void drawChatList()
 {
-    const uint8_t count = u184.messageCountForTarget(MessageStore::kPrimaryTarget);
-    const MessageRecord *message = u184.messageForTarget(MessageStore::kPrimaryTarget, uiModel.messageIndex());
-    text(4, 29, "INBOX / PRIMARY", TFT_CYAN, 1);
-    char value[32] = {};
-    snprintf(value, sizeof(value), "%u message%s", static_cast<unsigned>(count), count == 1 ? "" : "s");
-    text(4, 44, value, count ? TFT_GREEN : TFT_YELLOW, 1);
-    line(60);
-    if (message == nullptr) {
-        text(4, 76, "No primary messages", TFT_YELLOW, 1);
-        text(4, 91, "Select NODES to chat", TFT_DARKGREY, 1);
-    } else {
-        snprintf(value, sizeof(value), "%s !%08lx", message->outgoing ? "ME>" : "FROM", static_cast<unsigned long>(message->peer));
-        text(4, 70, value, message->outgoing ? TFT_CYAN : TFT_GREEN, 1);
-        wrappedText(4, 85, message->text, TFT_WHITE, 1, 8);
+    const uint8_t count = u184.targetCount();
+    const uint8_t selected = uiModel.targetIndex();
+    uint8_t first = 0;
+    if (selected >= kChatRows) {
+        first = selected - kChatRows + 1;
     }
-    text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
-    drawFooter("A NEXT  B NEXT", "B hold READ / A USB");
-}
-
-void drawTargets()
-{
-    uint32_t target = MessageStore::kPrimaryTarget;
-    char name[37] = {};
-    bool active = false;
-    selectedTarget(target, name, sizeof(name), active);
-    char value[36] = {};
-    snprintf(value, sizeof(value), "NODES  %u/%u", static_cast<unsigned>(uiModel.targetIndex() + 1),
-             static_cast<unsigned>(u184.targetCount()));
-    text(4, 29, value, TFT_CYAN, 1);
-    line(43);
-    text(4, 57, target == MessageStore::kPrimaryTarget ? "PRIMARY CHANNEL" : "DIRECT NODE", TFT_DARKGREY, 1);
-    wrappedText(4, 73, name, TFT_WHITE, 2, 2);
-    snprintf(value, sizeof(value), "%s  %s", target == MessageStore::kPrimaryTarget ? "mesh-HZW" : "node", active ? "ACTIVE" : "CACHED");
-    text(4, 112, value, active ? TFT_GREEN : TFT_YELLOW, 1);
-    text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
-    drawFooter("A NEXT  B NEXT", "B hold OPEN / A USB");
-}
-
-void drawTargetActions()
-{
-    uint32_t target = MessageStore::kPrimaryTarget;
-    char name[37] = {};
-    bool active = false;
-    selectedTarget(target, name, sizeof(name), active);
-    text(4, 29, "SELECT ACTION", TFT_CYAN, 1);
-    wrappedText(4, 44, name, TFT_WHITE, 1, 2);
-    line(68);
-    const bool viewing = uiModel.targetAction() == TargetAction::ViewMessages;
-    text(8, 86, viewing ? "> VIEW MESSAGES" : "  VIEW MESSAGES", viewing ? TFT_GREEN : TFT_WHITE, 1);
-    text(8, 108, viewing ? "  SEND CANNED" : "> SEND CANNED", viewing ? TFT_WHITE : TFT_GREEN, 1);
-    text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
-    drawFooter("A BACK  B NEXT", "B hold SELECT");
-}
-
-void drawConversation(bool detail)
-{
-    uint32_t target = MessageStore::kPrimaryTarget;
-    char name[37] = {};
-    bool active = false;
-    selectedTarget(target, name, sizeof(name), active);
-    const MessageRecord *message = u184.messageForTarget(target, uiModel.messageIndex());
-    text(4, 29, detail ? "MESSAGE" : "MESSAGES", TFT_CYAN, 1);
-    wrappedText(4, 43, name, TFT_WHITE, 1, 2);
-    line(66);
-    if (message == nullptr) {
-        text(4, 78, "No messages", TFT_YELLOW, 1);
-    } else {
-        char value[28] = {};
-        snprintf(value, sizeof(value), "%s !%08lx", message->outgoing ? "ME>" : "FROM", static_cast<unsigned long>(message->peer));
-        text(4, 76, value, message->outgoing ? TFT_CYAN : TFT_GREEN, 1);
-        wrappedText(4, 92, message->text, TFT_WHITE, 1, detail ? 10 : 7);
+    const uint8_t maxFirst = count > kChatRows ? count - kChatRows : 0;
+    if (first > maxFirst) {
+        first = maxFirst;
     }
-    drawFooter(detail ? "A BACK" : "A BACK  B NEXT", detail ? "" : "B hold READ");
+
+    char title[32] = {};
+    snprintf(title, sizeof(title), "CHATS  %u/%u", static_cast<unsigned>(selected + 1), static_cast<unsigned>(count));
+    text(4, 28, title, TFT_CYAN, 1);
+    text(74, 28, "PRIMARY + NODES", TFT_DARKGREY, 1);
+    line(42);
+
+    for (uint8_t row = 0; row < kChatRows && first + row < count; ++row) {
+        const uint8_t index = first + row;
+        const int16_t y = 49 + row * 40;
+        uint32_t target = MessageStore::kPrimaryTarget;
+        char name[37] = {};
+        bool active = false;
+        if (!targetAt(index, target, name, sizeof(name), active)) {
+            continue;
+        }
+        const bool focused = index == selected;
+        if (focused) {
+            M5.Display.fillRoundRect(2, y - 3, M5.Display.width() - 4, 36, 3, kFocusedRowColor);
+        }
+        char rowTitle[30] = {};
+        snprintf(rowTitle, sizeof(rowTitle), "%c %s%s", index == 0 ? '#' : '*', name, active ? "" : " (old)");
+        clippedText(6, y, rowTitle, focused ? TFT_WHITE : TFT_LIGHTGREY, 1, 20);
+        const MessageRecord *latest = u184.messageForTarget(target, 0);
+        if (latest == nullptr) {
+            text(6, y + 12, "No messages", TFT_DARKGREY, 1);
+        } else {
+            char preview[31] = {};
+            snprintf(preview, sizeof(preview), "%s %s", latest->outgoing ? "ME:" : "IN:", latest->text);
+            clippedText(6, y + 12, preview, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1, 20);
+        }
+        char state[24] = {};
+        snprintf(state, sizeof(state), "%s  %u text%s", index == 0 ? "PRIMARY" : (active ? "ACTIVE" : "CACHED"),
+                 static_cast<unsigned>(u184.messageCountForTarget(target)),
+                 u184.messageCountForTarget(target) == 1 ? "" : "s");
+        text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
+    }
+    drawFooter("A OPEN  B SCROLL", "A hold BACK / B hold REPLY");
 }
 
-void drawCannedMessages()
+void drawRootChats()
+{
+    const MessageRecord *latest = u184.newestMessage();
+    text(4, 29, "CHATS", TFT_CYAN, 2);
+    text(4, 52, "Primary + all nodes", TFT_LIGHTGREY, 1);
+    line(66);
+    if (latest == nullptr) {
+        text(6, 84, "No messages yet", TFT_YELLOW, 1);
+    } else {
+        char sender[22] = {};
+        snprintf(sender, sizeof(sender), "%s !%08lx", latest->outgoing ? "ME" : "LATEST", static_cast<unsigned long>(latest->peer));
+        text(6, 80, sender, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1);
+        wrappedText(6, 94, latest->text, TFT_WHITE, 1, 3);
+    }
+    char summary[29] = {};
+    snprintf(summary, sizeof(summary), "%u chats  %u active", static_cast<unsigned>(u184.targetCount()),
+             static_cast<unsigned>(u184.activeNodeCount()));
+    text(6, 157, summary, TFT_LIGHTGREY, 1);
+    text(6, 176, "B opens scrollable chat list", TFT_DARKGREY, 1);
+    drawFooter("A TAB", "B OPEN CHATS / A hold USB");
+}
+
+void drawRootMesh()
+{
+    text(4, 29, "MESH", TFT_CYAN, 2);
+    line(52);
+    text(6, 66, u184.ready() ? "U184 CONNECTED" : "U184 CONNECTING", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
+    char nodes[30] = {};
+    snprintf(nodes, sizeof(nodes), "Nodes %u  Active %u", static_cast<unsigned>(u184.targetCount() - 1),
+             static_cast<unsigned>(u184.activeNodeCount()));
+    text(6, 83, nodes, TFT_WHITE, 1);
+    char version[31] = {};
+    snprintf(version, sizeof(version), "FW %s / HW %u", u184.firmwareVersion(), static_cast<unsigned>(u184.hardwareModel()));
+    clippedText(6, 101, version, TFT_LIGHTGREY, 1, 20);
+    text(6, 126, "B refreshes node list", TFT_DARKGREY, 1);
+    text(6, 143, "Chats tab shows all nodes", TFT_DARKGREY, 1);
+    drawFooter("A TAB", "B REFRESH NODES");
+}
+
+void drawMessageBubble(int16_t y, const MessageRecord &message)
+{
+    const uint16_t fill = message.outgoing ? TFT_DARKCYAN : TFT_DARKGREY;
+    const uint16_t sender = message.outgoing ? TFT_CYAN : TFT_GREEN;
+    M5.Display.fillRoundRect(3, y, M5.Display.width() - 6, 43, 3, fill);
+    char title[20] = {};
+    snprintf(title, sizeof(title), "%s !%08lx", message.outgoing ? "ME" : "FROM", static_cast<unsigned long>(message.peer));
+    text(7, y + 4, title, sender, 1);
+    wrappedText(7, y + 16, message.text, TFT_WHITE, 1, 2);
+}
+
+void drawConversation()
 {
     uint32_t target = MessageStore::kPrimaryTarget;
     char name[37] = {};
     bool active = false;
     selectedTarget(target, name, sizeof(name), active);
-    text(4, 29, "SEND CANNED", TFT_CYAN, 1);
-    wrappedText(4, 43, name, TFT_WHITE, 1, 2);
-    line(66);
-    text(4, 82, kTemplates[uiModel.templateIndex()], TFT_GREEN, 2);
-    text(4, 122, target == MessageStore::kPrimaryTarget ? "primary channel" : "direct node", TFT_DARKGREY, 1);
-    text(4, 184, u184.ready() ? "Ready to queue" : "Waiting for U184", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
-    drawFooter("A BACK  B NEXT", "B hold SEND");
+    const uint8_t count = u184.messageCountForTarget(target);
+    char title[30] = {};
+    snprintf(title, sizeof(title), "%s  %u text%s", name, static_cast<unsigned>(count), count == 1 ? "" : "s");
+    clippedText(4, 28, title, TFT_CYAN, 1, 20);
+    text(4, 40, "LATEST FIRST", TFT_DARKGREY, 1);
+    line(51);
+    if (count == 0) {
+        text(8, 72, "No messages yet.", TFT_YELLOW, 1);
+        text(8, 87, "Hold B to reply.", TFT_WHITE, 1);
+    } else {
+        for (uint8_t row = 0; row < kTranscriptRows; ++row) {
+            const uint8_t index = static_cast<uint8_t>((uiModel.messageIndex() + row) % count);
+            const MessageRecord *message = u184.messageForTarget(target, index);
+            if (message != nullptr) {
+                drawMessageBubble(58 + row * 49, *message);
+            }
+        }
+    }
+    drawFooter("A REPLY  B SCROLL", "A hold BACK / B hold REPLY");
+}
+
+void drawReplyComposer()
+{
+    uint32_t target = MessageStore::kPrimaryTarget;
+    char name[37] = {};
+    bool active = false;
+    selectedTarget(target, name, sizeof(name), active);
+    char title[31] = {};
+    snprintf(title, sizeof(title), "REPLY  %s", name);
+    clippedText(4, 28, title, TFT_CYAN, 1, 20);
+    text(4, 40, "SELECT CANNED TEXT", TFT_DARKGREY, 1);
+    line(51);
+    for (uint8_t i = 0; i < sizeof(kTemplates) / sizeof(kTemplates[0]); ++i) {
+        const int16_t y = 57 + i * 23;
+        const bool selected = i == uiModel.templateIndex();
+        if (selected) {
+            M5.Display.fillRoundRect(3, y - 2, M5.Display.width() - 6, 18, 3, kFocusedRowColor);
+        }
+        char row[26] = {};
+        snprintf(row, sizeof(row), "%c %s", selected ? '>' : ' ', kTemplates[i]);
+        text(7, y, row, selected ? TFT_GREEN : TFT_WHITE, 1);
+    }
+    drawFooter("A SEND  B NEXT", "A hold BACK / B hold SEND");
 }
 
 void drawRadio()
@@ -240,10 +327,10 @@ void drawRadio()
     snprintf(value, sizeof(value), "%d dBm  LongFast", static_cast<int>(profile.transmitPowerDbm));
     text(4, 74, value, TFT_WHITE, 1);
     text(4, 89, "mesh-HZW primary", TFT_WHITE, 1);
-    text(4, 113, expectedRadioProfile() ? "Profile active" : "Change only by USB", expectedRadioProfile() ? TFT_GREEN : TFT_YELLOW,
-         1);
+    text(4, 113, expectedRadioProfile() ? "Profile active" : "Change only by USB",
+         expectedRadioProfile() ? TFT_GREEN : TFT_YELLOW, 1);
     text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
-    drawFooter("A NEXT", "A hold USB / A+B REC");
+    drawFooter("A TAB", "Profile USB-only / A+B REC");
 }
 
 void drawBridge()
@@ -253,7 +340,7 @@ void drawBridge()
     text(4, 67, "Mac USB <-> U184 UART", TFT_WHITE, 1);
     text(4, 84, "Web / CLI config", TFT_WHITE, 1);
     text(4, 116, "Close client first.", TFT_ORANGE, 1);
-    text(4, 132, "Hold A: standalone UI", TFT_YELLOW, 1);
+    text(4, 132, "Hold A: chat UI", TFT_YELLOW, 1);
     drawFooter("RAW UART ACTIVE", "A hold UI / A+B REC");
 }
 
@@ -272,32 +359,28 @@ void drawRecovery()
 void drawUi()
 {
     M5.Display.fillScreen(TFT_BLACK);
+    drawStatusBar();
     if (mode == Mode::Bridge) {
         drawBridge();
     } else if (mode == Mode::Recovery) {
         drawRecovery();
+    } else if (uiModel.level() == UiLevel::ChatList) {
+        drawChatList();
+    } else if (uiModel.level() == UiLevel::Conversation) {
+        drawConversation();
+    } else if (uiModel.level() == UiLevel::ReplyComposer) {
+        drawReplyComposer();
     } else {
-        drawStatusBar();
-        if (uiModel.level() == UiLevel::TargetActions) {
-            drawTargetActions();
-        } else if (uiModel.level() == UiLevel::Conversation) {
-            drawConversation(false);
-        } else if (uiModel.level() == UiLevel::MessageDetail) {
-            drawConversation(true);
-        } else if (uiModel.level() == UiLevel::CannedMessages) {
-            drawCannedMessages();
-        } else {
-            switch (uiModel.page()) {
-            case UiPage::Inbox:
-                drawRootInbox();
-                break;
-            case UiPage::Targets:
-                drawTargets();
-                break;
-            case UiPage::Radio:
-                drawRadio();
-                break;
-            }
+        switch (uiModel.page()) {
+        case UiPage::Chats:
+            drawRootChats();
+            break;
+        case UiPage::Mesh:
+            drawRootMesh();
+            break;
+        case UiPage::Radio:
+            drawRadio();
+            break;
         }
     }
     copyText(previousStatus, sizeof(previousStatus), u184.lastStatus());
@@ -346,22 +429,28 @@ void pumpBridge()
 void execute(UiAction action)
 {
     switch (action) {
+    case UiAction::OpenChatList:
+        break;
+    case UiAction::OpenConversation:
+        unreadMessages = 0;
+        break;
     case UiAction::SendSelectedTemplate: {
         uint32_t target = MessageStore::kPrimaryTarget;
         char name[37] = {};
         bool active = false;
-        if (selectedTarget(target, name, sizeof(name), active)) {
-            u184.sendTextToTarget(kTemplates[uiModel.templateIndex()], target);
+        if (selectedTarget(target, name, sizeof(name), active) &&
+            u184.sendTextToTarget(kTemplates[uiModel.templateIndex()], target)) {
+            uiModel.finishReply();
         }
         break;
     }
+    case UiAction::RefreshNodes:
+        u184.requestNodes();
+        break;
     case UiAction::OpenUsbBridge:
         enterRawBridge(Mode::Bridge);
         return;
-    case UiAction::OpenTarget:
-    case UiAction::OpenConversation:
-    case UiAction::OpenMessage:
-    case UiAction::OpenCannedMessages:
+    case UiAction::OpenReplyComposer:
     case UiAction::None:
         break;
     }
@@ -446,12 +535,15 @@ void reportDebugStatus(uint32_t now)
 void printDebugStatus()
 {
     const auto &lora = u184.lora();
-    Serial.printf("[U184] status=%s ready=%u nodes=%u lora=%u/%u preset=%u freq=%.3f tx=%d rxboost=%u hops=%u\n", u184.lastStatus(),
-                  static_cast<unsigned>(u184.ready()), static_cast<unsigned>(u184.nodeCount()),
-                  static_cast<unsigned>(lora.region), static_cast<unsigned>(lora.channel_num),
-                  static_cast<unsigned>(lora.modem_preset), static_cast<double>(lora.override_frequency),
-                  static_cast<int>(lora.tx_power), static_cast<unsigned>(lora.sx126x_rx_boosted_gain),
-                  static_cast<unsigned>(lora.hop_limit));
+    Serial.printf("[HOST] page=%u level=%u unread=%u battery=%d link=%s\n", static_cast<unsigned>(uiModel.page()),
+                  static_cast<unsigned>(uiModel.level()), static_cast<unsigned>(unreadMessages),
+                  static_cast<int>(M5.Power.getBatteryLevel()), linkState());
+    Serial.printf("[U184] status=%s ready=%u nodes=%u locked=%u lora=%u/%u preset=%u freq=%.3f tx=%d rxboost=%u hops=%u\n",
+                  u184.lastStatus(), static_cast<unsigned>(u184.ready()), static_cast<unsigned>(u184.nodeCount()),
+                  static_cast<unsigned>(expectedRadioProfile()), static_cast<unsigned>(lora.region),
+                  static_cast<unsigned>(lora.channel_num), static_cast<unsigned>(lora.modem_preset),
+                  static_cast<double>(lora.override_frequency), static_cast<int>(lora.tx_power),
+                  static_cast<unsigned>(lora.sx126x_rx_boosted_gain), static_cast<unsigned>(lora.hop_limit));
     Serial.printf("[U184] channel primary name=%s psk-fnv=%s len=%u\n", u184.primaryChannelName(),
                   u184.primaryPskFingerprint(), static_cast<unsigned>(u184.primaryPskLength()));
     Serial.printf("[U184] firmware=%s hardware=%u metadata=%u\n", u184.firmwareVersion(),
@@ -548,9 +640,6 @@ void loop()
             displayDirty = true;
         }
         syncUiModel();
-        if (uiModel.page() == UiPage::Inbox && uiModel.level() == UiLevel::Root) {
-            unreadMessages = 0;
-        }
         pollDebugCommand();
         reportDebugStatus(now);
         if (static_cast<uint32_t>(now - lastStatusBarRefreshMs) >= 15000) {
