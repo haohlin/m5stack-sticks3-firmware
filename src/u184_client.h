@@ -10,6 +10,10 @@ struct U184Node {
     char longName[37] = "Unknown";
     char shortName[5] = "";
     uint32_t lastHeard = 0;
+    float snr = 0.0f;
+    bool viaMqtt = false;
+    bool hasHopsAway = false;
+    uint8_t hopsAway = 0;
     bool isMine = false;
 };
 
@@ -31,6 +35,17 @@ class U184Client {
     uint32_t latestReceivedMs() const { return latestReceivedMs_; }
     const char *lastStatus() const { return lastStatus_; }
     const meshtastic_Config_LoRaConfig &lora() const { return lora_; }
+    bool channelKnown() const { return channelKnown_; }
+    const char *primaryChannelName() const { return primaryChannelName_; }
+    const char *primaryPskFingerprint() const { return primaryPskFingerprint_; }
+    uint8_t primaryPskLength() const { return primaryPskLength_; }
+    bool metadataKnown() const { return metadataKnown_; }
+    const char *firmwareVersion() const { return firmwareVersion_; }
+    meshtastic_HardwareModel hardwareModel() const { return hardwareModel_; }
+    bool queueKnown() const { return queueKnown_; }
+    int8_t lastQueueResult() const { return lastQueueResult_; }
+    uint8_t queueFree() const { return queueFree_; }
+    uint8_t queueMax() const { return queueMax_; }
 
   private:
     enum class Handshake : uint8_t { Idle, Config, ConfigHeartbeat, Nodes, Session, Ready };
@@ -59,6 +74,17 @@ class U184Client {
     uint8_t nodeCount_ = 0;
     meshtastic_Config_LoRaConfig lora_ = meshtastic_Config_LoRaConfig_init_default;
     bool configKnown_ = false;
+    bool channelKnown_ = false;
+    char primaryChannelName_[13] = "unknown";
+    char primaryPskFingerprint_[9] = "--------";
+    uint8_t primaryPskLength_ = 0;
+    bool metadataKnown_ = false;
+    char firmwareVersion_[18] = "unknown";
+    meshtastic_HardwareModel hardwareModel_ = _meshtastic_HardwareModel_MIN;
+    bool queueKnown_ = false;
+    int8_t lastQueueResult_ = -1;
+    uint8_t queueFree_ = 0;
+    uint8_t queueMax_ = 0;
     meshtastic_AdminMessage_session_passkey_t sessionPasskey_ = {};
     char latestText_[161] = "No messages yet";
     char latestFrom_[12] = "mesh";

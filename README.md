@@ -36,7 +36,7 @@ The 135×240 vertical UI has four pages:
 | --- | --- | --- | --- | --- |
 | Inbox | Latest received text | Next page | — | — |
 | Compose | Selected quick message | Next page | Queue broadcast on primary channel | Select next message |
-| Mesh | Local database and peer names | Next page | Refresh node database | — |
+| Mesh | Local database, peer names, primary channel name, and non-secret PSK fingerprint | Next page | Refresh node database | — |
 | Settings | Current LoRa state and Cardputer profile | Next page | Apply armed profile | Arm/disarm profile |
 
 The only profile this UI writes is `CN`, `channel_num 36`, `LongFast`: effective frequency `478.875 MHz`, matching the configured Cardputer ADV. Applying requires B hold, then a separate B tap. The write preserves the existing primary-channel name and PSK, so it cannot silently join a different mesh. U184 normally reboots after this single LoRa config write.
@@ -44,6 +44,8 @@ The only profile this UI writes is `CN`, `channel_num 36`, `LongFast`: effective
 Hold A for 1.8 seconds opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI, including full owner/channel/module configuration that cannot be safely entered with two hardware buttons. Close that client before holding A again to return to standalone mode.
 
 While standalone mode is active, its USB CDC debug console accepts only `status`, `nodes`, and `send` followed by Enter. `send` queues the fixed broadcast `U184 link check`; it cannot edit configuration or keys. This exists for direct-cable development when physical buttons are inaccessible.
+
+`status` reports the U184 firmware version, hardware-model enum, LoRa region/channel/preset, primary-channel name, and an eight-hex-digit FNV fingerprint plus byte length of the primary PSK. It never prints the PSK. Two nodes must use the same primary-channel name and PSK to exchange messages; matching only `478.875 MHz` is insufficient.
 
 Hold both buttons for three seconds opens recovery bridge mode. It forwards raw UART and sends no bytes until B is held for four seconds; that action writes `AT+BOOT` for a running stock RUI app only. Do not use it when U184 runs Meshtastic. A failed Meshtastic app cannot be forced into RUI with Port C alone; follow the separate U184 recovery flow rather than blindly sending bytes.
 

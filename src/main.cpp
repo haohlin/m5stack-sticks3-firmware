@@ -139,17 +139,21 @@ void drawMesh()
     text(70, 31, expectedRadioProfile() ? "CN36 OK" : "CHECK RADIO", expectedRadioProfile() ? TFT_GREEN : TFT_ORANGE,
          1);
     line(45);
-    if (u184.nodeCount() == 0) {
-        text(4, 62, "No peer seen yet", TFT_YELLOW, 1);
-        text(4, 77, "Reply proves link", TFT_DARKGREY, 1);
+    snprintf(value, sizeof(value), "Ch: %s", u184.channelKnown() ? u184.primaryChannelName() : "unknown");
+    text(4, 53, value, u184.channelKnown() ? TFT_CYAN : TFT_ORANGE, 1);
+    snprintf(value, sizeof(value), "Key: %s", u184.channelKnown() ? u184.primaryPskFingerprint() : "--------");
+    text(4, 65, value, TFT_DARKGREY, 1);
+    if (u184.nodeCount() <= 1) {
+        text(4, 80, "No remote node yet", TFT_YELLOW, 1);
+        text(4, 94, "Reply proves link", TFT_DARKGREY, 1);
     }
-    for (uint8_t i = 0; i < u184.nodeCount() && i < 10; ++i) {
+    for (uint8_t i = 0; i < u184.nodeCount() && i < 8; ++i) {
         const U184Node *node = u184.node(i);
         if (node == nullptr) {
             continue;
         }
         snprintf(value, sizeof(value), "%c %s", node->isMine ? '*' : ' ', node->longName);
-        text(4, 54 + i * 13, value, node->isMine ? TFT_CYAN : TFT_WHITE, 1);
+        text(4, 106 + i * 13, value, node->isMine ? TFT_CYAN : TFT_WHITE, 1);
     }
     text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
     drawFooter("A NEXT  B SCAN", "A hold USB  A+B REC");
@@ -338,22 +342,39 @@ void handleButtons()
     }
 }
 
+void printDebugStatus();
+
 void reportDebugStatus(uint32_t now)
 {
     if (mode != Mode::Ui || static_cast<uint32_t>(now - lastDebugReportMs) < 5000) {
         return;
     }
     lastDebugReportMs = now;
+    printDebugStatus();
+}
+
+void printDebugStatus()
+{
     const auto &lora = u184.lora();
     Serial.printf("[U184] status=%s ready=%u nodes=%u lora=%u/%u preset=%u\n", u184.lastStatus(),
                   static_cast<unsigned>(u184.ready()), static_cast<unsigned>(u184.nodeCount()),
                   static_cast<unsigned>(lora.region), static_cast<unsigned>(lora.channel_num),
                   static_cast<unsigned>(lora.modem_preset));
+    Serial.printf("[U184] channel primary name=%s psk-fnv=%s len=%u\n", u184.primaryChannelName(),
+                  u184.primaryPskFingerprint(), static_cast<unsigned>(u184.primaryPskLength()));
+    Serial.printf("[U184] firmware=%s hardware=%u metadata=%u\n", u184.firmwareVersion(),
+                  static_cast<unsigned>(u184.hardwareModel()), static_cast<unsigned>(u184.metadataKnown()));
+    if (u184.queueKnown()) {
+        Serial.printf("[U184] queue result=%d free=%u max=%u\n", static_cast<int>(u184.lastQueueResult()),
+                      static_cast<unsigned>(u184.queueFree()), static_cast<unsigned>(u184.queueMax()));
+    }
     for (uint8_t i = 0; i < u184.nodeCount(); ++i) {
         const U184Node *node = u184.node(i);
         if (node != nullptr) {
-            Serial.printf("[U184] node %c !%08lx %s %s\n", node->isMine ? '*' : '-',
-                          static_cast<unsigned long>(node->nodeNum), node->shortName, node->longName);
+            Serial.printf("[U184] node %c !%08lx %s %s heard=%lu snr=%.1f hops=%u via=%s\n", node->isMine ? '*' : '-',
+                          static_cast<unsigned long>(node->nodeNum), node->shortName, node->longName,
+                          static_cast<unsigned long>(node->lastHeard), static_cast<double>(node->snr),
+                          static_cast<unsigned>(node->hasHopsAway ? node->hopsAway : 0), node->viaMqtt ? "MQTT" : "LoRa");
         }
     }
 }
@@ -370,11 +391,13 @@ void pollDebugCommand()
                 continue;
             }
             debugCommand[debugCommandLength] = '\0';
-            if (strcmp(debugCommand, "nodes") == 0) {
+            if (strcmp(debugCommand, "status") == 0) {
+                printDebugStatus();
+            } else if (strcmp(debugCommand, "nodes") == 0) {
                 u184.requestNodes();
             } else if (strcmp(debugCommand, "send") == 0) {
                 u184.sendText("U184 link check");
-            } else if (strcmp(debugCommand, "status") != 0) {
+            } else {
                 Serial.println("[U184] commands: status nodes send");
             }
             debugCommandLength = 0;

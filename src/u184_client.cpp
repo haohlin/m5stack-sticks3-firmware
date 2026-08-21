@@ -2,6 +2,8 @@
 
 #include "u184_client.h"
 
+#include "channel_diagnostics.h"
+
 #include <algorithm>
 #include <string.h>
 
@@ -21,6 +23,17 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     frameSize_ = 0;
     nodeCount_ = 0;
     configKnown_ = false;
+    channelKnown_ = false;
+    snprintf(primaryChannelName_, sizeof(primaryChannelName_), "%s", "unknown");
+    snprintf(primaryPskFingerprint_, sizeof(primaryPskFingerprint_), "%s", "--------");
+    primaryPskLength_ = 0;
+    metadataKnown_ = false;
+    snprintf(firmwareVersion_, sizeof(firmwareVersion_), "%s", "unknown");
+    hardwareModel_ = _meshtastic_HardwareModel_MIN;
+    queueKnown_ = false;
+    lastQueueResult_ = -1;
+    queueFree_ = 0;
+    queueMax_ = 0;
     sessionPasskey_.size = 0;
     handshake_ = Handshake::Config;
     setStatus("requesting config");
@@ -220,6 +233,10 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
             U184Node &node = nodes_[nodeCount_++];
             node.nodeNum = source.num;
             node.lastHeard = source.last_heard;
+            node.snr = source.snr;
+            node.viaMqtt = source.via_mqtt;
+            node.hasHopsAway = source.has_hops_away;
+            node.hopsAway = source.hops_away;
             node.isMine = source.num == myNodeNum_;
             if (source.has_user) {
                 snprintf(node.longName, sizeof(node.longName), "%s", source.user.long_name);
@@ -237,6 +254,27 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
                      static_cast<unsigned>(lora_.channel_num));
             setStatus(status);
         }
+        break;
+    case meshtastic_FromRadio_channel_tag: {
+        const meshtastic_Channel &channel = fromRadio.channel;
+        if (channel.index == 0 && channel.role == meshtastic_Channel_Role_PRIMARY && channel.has_settings) {
+            describeChannel(channel.settings.name, channel.settings.psk.bytes, channel.settings.psk.size, primaryChannelName_,
+                            sizeof(primaryChannelName_), primaryPskFingerprint_, sizeof(primaryPskFingerprint_));
+            primaryPskLength_ = channel.settings.psk.size;
+            channelKnown_ = true;
+        }
+        break;
+    }
+    case meshtastic_FromRadio_metadata_tag:
+        snprintf(firmwareVersion_, sizeof(firmwareVersion_), "%s", fromRadio.metadata.firmware_version);
+        hardwareModel_ = fromRadio.metadata.hw_model;
+        metadataKnown_ = true;
+        break;
+    case meshtastic_FromRadio_queueStatus_tag:
+        queueKnown_ = true;
+        lastQueueResult_ = fromRadio.queueStatus.res;
+        queueFree_ = fromRadio.queueStatus.free;
+        queueMax_ = fromRadio.queueStatus.maxlen;
         break;
     case meshtastic_FromRadio_packet_tag:
         consumePacket(now, fromRadio.packet);
