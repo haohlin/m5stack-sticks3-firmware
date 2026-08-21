@@ -9,6 +9,9 @@ Use repository root. Stick host source is `meshtastic/`; U184 firmware is the
 `meshtastic-firmware` submodule pinned to `feature/u184-cn470-22dbm` in the
 public Meshtastic fork.
 
+Read [validated U184 recovery](references/validated-u184-recovery.md) before
+deploying U184 firmware or changing its recovery transport.
+
 ## Normal workflow
 
 1. Initialize submodule: `git submodule update --init --recursive`.
