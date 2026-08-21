@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StickS3 Meshtastic UI — native-size preview</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      --screen-w: 135px;
+      --screen-h: 240px;
+      --safe-x: 5px;
+      --topbar-h: 14px;
+      --footer-h: 24px;
+      --scale: 3;
+      --ink: #edf6f5;
+      --muted: #91a7a4;
+      --dim: #59706d;
+      --base: #071513;
+      --line: #21423f;
+      --teal: #29d7bb;
+      --teal-dim: #125c54;
+      --blue: #57c7ff;
+      --violet: #b6a0ff;
+      --mine: #194d72;
+      --peer: #255143;
+      --focus: #102d2b;
+      --warn: #f5bb55;
+      --danger: #ff826a;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      margin: 0;
+      background: #101b1a;
+      color: #d9e3e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 28px 22px 46px;
+    }
+
+    h1, h2, p { margin: 0; }
+
+    h1 {
+      color: #f4fbfa;
+      font: 700 22px/1.2 system-ui, sans-serif;
+      letter-spacing: -.03em;
+    }
+
+    .lede {
+      max-width: 690px;
+      margin-top: 9px;
+      color: #a9b9b7;
+      font: 14px/1.5 system-ui, sans-serif;
+    }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(178px, 1fr));
+      gap: 9px;
+      margin: 20px 0;
+    }
+
+    .principle {
+      min-height: 74px;
+      padding: 12px;
+      border: 1px solid #29413e;
+      border-radius: 10px;
+      background: #142321;
+      color: #9fb2af;
+      font: 12px/1.45 system-ui, sans-serif;
+    }
+
+    .principle strong { display: block; margin-bottom: 3px; color: #e5f3f0; }
+
+    .picker {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 0 0 22px;
+    }
+
+    .picker button {
+      cursor: pointer;
+      padding: 8px 10px;
+      border: 1px solid #35504c;
+      border-radius: 7px;
+      background: #172927;
+      color: #c0d1ce;
+      font: 600 12px/1 system-ui, sans-serif;
+    }
+
+    .picker button[aria-pressed="true"] {
+      border-color: var(--teal);
+      background: #113b36;
+      color: #edfffc;
+    }
+
+    .stage {
+      display: grid;
+      grid-template-columns: 405px minmax(230px, 1fr);
+      align-items: start;
+      gap: 30px;
+    }
+
+    .device-shell {
+      width: calc(var(--screen-w) * var(--scale) + 20px);
+      padding: 10px;
+      border: 1px solid #3a4d4b;
+      border-radius: 18px;
+      background: #050807;
+      box-shadow: 0 18px 44px #0008;
+    }
+
+    .display-window {
+      width: calc(var(--screen-w) * var(--scale));
+      height: calc(var(--screen-h) * var(--scale));
+      overflow: hidden;
+      background: var(--base);
+      border-radius: 10px;
+    }
+
+    .display {
+      position: relative;
+      width: var(--screen-w);
+      height: var(--screen-h);
+      overflow: hidden;
+      transform: scale(var(--scale));
+      transform-origin: top left;
+      background: var(--base);
+      color: var(--ink);
+      font-size: 7px;
+      line-height: 10px;
+      image-rendering: pixelated;
+    }
+
+    .topbar {
+      position: absolute;
+      inset: 0 0 auto;
+      display: flex;
+      align-items: center;
+      height: var(--topbar-h);
+      padding: 0 var(--safe-x);
+      border-bottom: 1px solid #2e7770;
+      background: #0d4c47;
+      color: #ecfffc;
+      font-size: 6px;
+      line-height: 8px;
+      white-space: nowrap;
+    }
+
+    .topbar .node-count { margin-left: 4px; color: #cefff7; }
+    .topbar .mesh-state { margin-left: 2px; color: #93fff0; font-weight: 700; }
+
+    .bell {
+      position: relative;
+      width: 7px;
+      height: 8px;
+      flex: 0 0 7px;
+      border: 1px solid #ffe08a;
+      border-radius: 4px 4px 2px 2px;
+    }
+
+    .bell::after {
+      position: absolute;
+      bottom: -3px;
+      left: 2px;
+      width: 2px;
+      height: 2px;
+      border-radius: 50%;
+      background: #ffe08a;
+      content: "";
+    }
+
+    .bell.wait { border-color: var(--warn); }
+    .bell.alert { border-color: var(--danger); }
+    .bell.alert::after { background: var(--danger); }
+
+    .battery {
+      display: flex;
+      align-items: center;
+      margin-left: auto;
+      color: #f5fffe;
+      font-weight: 700;
+    }
+
+    .battery-level { margin-right: 2px; }
+
+    .battery-icon {
+      position: relative;
+      display: block;
+      width: 13px;
+      height: 7px;
+      border: 1px solid #f5fffe;
+      border-radius: 1px;
+    }
+
+    .battery-icon::after {
+      position: absolute;
+      top: 2px;
+      right: -3px;
+      width: 2px;
+      height: 3px;
+      background: #f5fffe;
+      content: "";
+    }
+
+    .battery-fill {
+      display: block;
+      width: 8px;
+      height: 3px;
+      margin: 1px;
+      background: #8effbd;
+    }
+
+    .content {
+      position: absolute;
+      inset: calc(var(--topbar-h) + 3px) 0 var(--footer-h);
+      overflow: hidden;
+      padding: 0 var(--safe-x);
+    }
+
+    .footer {
+      position: absolute;
+      inset: auto 0 0;
+      height: var(--footer-h);
+      padding: 3px var(--safe-x) 0;
+      border-top: 1px solid #2a4b47;
+      background: #10211f;
+      color: #d7ece8;
+      font-size: 6px;
+      line-height: 8px;
+    }
+
+    .footer .hint { color: #71b9af; }
+    .footer .hold { color: #819995; }
+
+    .page-title {
+      overflow: hidden;
+      color: #6fe5ff;
+      font-size: 10px;
+      font-weight: 800;
+      line-height: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .page-meta {
+      overflow: hidden;
+      margin-top: 1px;
+      color: #9fbbb6;
+      font-size: 6px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .rule { height: 1px; margin: 4px 0; background: var(--line); }
+
+    .screen { display: none; }
+    .screen.active { display: block; }
+
+    .chat-list .row, .nodes .node-row {
+      position: relative;
+      min-width: 0;
+      padding: 4px 4px 4px 7px;
+      border-bottom: 1px solid #17312e;
+    }
+
+    .chat-list .row.selected, .nodes .node-row.selected {
+      border-radius: 3px;
+      background: var(--focus);
+      box-shadow: inset 2px 0 0 var(--teal);
+    }
+
+    .row-line, .node-line {
+      display: flex;
+      min-width: 0;
+      align-items: baseline;
+      gap: 4px;
+    }
+
+    .row-name, .node-name {
+      min-width: 0;
+      overflow: hidden;
+      color: #effbf9;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .row-time, .node-metric { flex: 0 0 auto; margin-left: auto; color: #86e0d1; font-weight: 700; }
+    .row-preview, .node-detail { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+    .node-detail { color: #a0b8b4; }
+
+    .unread {
+      display: inline-block;
+      min-width: 10px;
+      margin-left: 3px;
+      padding: 0 2px;
+      border-radius: 2px;
+      background: #8054a4;
+      color: #e8fffb;
+      text-align: center;
+    }
+
+    .conversation .bubble {
+      max-width: 118px;
+      margin: 4px 0;
+      padding: 4px 5px;
+      border-radius: 4px;
+      background: var(--peer);
+      box-shadow: inset 2px 0 0 #67d99a;
+    }
+
+    .conversation .bubble.mine {
+      width: 96px;
+      margin-left: auto;
+      background: var(--mine);
+      box-shadow: inset -2px 0 0 var(--blue);
+    }
+
+    .bubble .message-meta {
+      overflow: hidden;
+      color: #9ff0c2;
+      font-size: 6px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .bubble.mine .message-meta { color: #a5e9ff; }
+
+    .bubble .message-copy {
+      margin-top: 2px;
+      color: #f2fbfa;
+      font-size: 7px;
+      line-height: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    .bubble .delivery { margin-top: 2px; color: #8ee4cf; font-size: 6px; }
+    .bubble.mine.pending .delivery { color: var(--warn); }
+
+    .composer {
+      margin-top: 5px;
+      padding: 5px;
+      border: 1px solid #34756e;
+      border-radius: 4px;
+      background: #0d2523;
+      color: #e9faf7;
+    }
+
+    .composer .entry { color: #d7e9e6; }
+    .composer .cursor { color: var(--teal); }
+
+    .chip {
+      display: inline-block;
+      max-width: 48px;
+      min-width: 0;
+      overflow: hidden;
+      padding: 0 3px;
+      border: 1px solid #41736d;
+      border-radius: 2px;
+      color: #bce7e0;
+      line-height: 8px;
+      text-overflow: ellipsis;
+      vertical-align: bottom;
+      white-space: nowrap;
+    }
+
+    .chip.good { border-color: #32786d; color: #a7f2df; }
+    .chip.warn { border-color: #87672c; color: #ffd17a; }
+
+    .nodes .node-row { min-height: 34px; padding-left: 7px; }
+    .nodes .node-row.selected { background: #282249; box-shadow: inset 2px 0 0 var(--violet); }
+    .node-id { color: #78b9b0; }
+
+    .details .identity {
+      padding: 5px;
+      border-radius: 4px;
+      background: #112b28;
+    }
+
+    .details .identity-name {
+      overflow: hidden;
+      color: #effbf9;
+      font-size: 9px;
+      font-weight: 800;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .facts { margin-top: 5px; }
+    .fact { display: flex; min-width: 0; padding: 2px 0; border-bottom: 1px solid #183430; }
+    .fact .label { width: 41px; flex: 0 0 41px; color: #e4be62; font-size: 6px; font-weight: 700; }
+    .fact .value { min-width: 0; overflow: hidden; color: #e5f2ef; text-overflow: ellipsis; white-space: nowrap; }
+
+    .actions { display: flex; gap: 4px; margin-top: 6px; }
+    .action { flex: 1; padding: 3px; border: 1px solid #34736b; border-radius: 3px; color: #d8fbf5; text-align: center; }
+    .action.muted { border-color: #4e625f; color: #a2b5b2; }
+
+    .network .network-card {
+      margin-top: 7px;
+      padding: 6px;
+      border: 1px solid #5d518c;
+      border-radius: 4px;
+      background: #202341;
+    }
+
+    .network .network-name { color: #f0eaff; font-size: 9px; font-weight: 800; }
+    .network .network-state { margin-top: 2px; color: #c5b2ff; }
+    .network .setting { display: flex; margin-top: 4px; }
+    .network .setting span:first-child { width: 49px; color: #e4be62; font-size: 6px; font-weight: 700; }
+    .network .setting span:last-child { overflow: hidden; color: #e4f1ef; text-overflow: ellipsis; white-space: nowrap; }
+
+    .setup .setup-row {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      min-height: 20px;
+      margin-top: 4px;
+      padding: 2px 4px;
+      border-bottom: 1px solid #17312e;
+      color: #e4f1ef;
+    }
+
+    .setup .setup-row.selected {
+      border-radius: 3px;
+      border-bottom-color: transparent;
+      background: var(--focus);
+      box-shadow: inset 2px 0 0 var(--teal);
+      color: #a8ffd0;
+      font-weight: 800;
+    }
+
+    .setup .setup-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .setup .setup-value { flex: 0 0 auto; margin-left: auto; color: #e4be62; font-weight: 800; }
+    .setup .setup-row.selected .setup-value { color: #a8ffd0; }
+    .setup .setup-note { margin: 10px 3px 0; color: #789b96; font-size: 6px; line-height: 10px; }
+
+    .empty, .syncing { padding-top: 28px; text-align: center; }
+    .empty .empty-title, .syncing .sync-title { color: #effbf9; font-size: 9px; font-weight: 700; }
+    .empty p, .syncing p { margin: 5px auto 0; color: var(--muted); line-height: 9px; }
+    .sync-steps { width: 85px; margin: 13px auto 0; text-align: left; }
+    .sync-steps div { margin: 5px 0; color: #8bbab3; }
+    .sync-steps .now { color: #b9fff3; }
+    .sync-steps .pending { color: #546966; }
+
+    .notes {
+      padding: 16px;
+      border: 1px solid #29413e;
+      border-radius: 12px;
+      background: #142321;
+      color: #a8bbb7;
+      font: 13px/1.55 system-ui, sans-serif;
+    }
+
+    .notes h2 { color: #e7f5f2; font-size: 15px; }
+    .notes ul { margin: 10px 0 0; padding-left: 18px; }
+    .notes li + li { margin-top: 6px; }
+    .notes code { color: #bdf2e8; }
+
+    @media (max-width: 720px) {
+      main { padding: 20px 14px 34px; }
+      .stage { grid-template-columns: 1fr; gap: 18px; }
+      .device-shell { margin: 0 auto; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>StickS3 Meshtastic UI</h1>
+    <p class="lede">Portrait preview at real device resolution: 135 × 240 pixels. Screen content treats the local Meshtastic node as the product; the StickS3 transport remains outside normal interaction.</p>
+
+    <section class="principles" aria-label="Design rules">
+      <div class="principle"><strong>Bubble owns its text</strong>Message glyphs render transparent over bubble fill. No black rectangle behind text.</div>
+      <div class="principle"><strong>Hard safe bounds</strong>Normal content stays within x=4…131. Long labels ellipsize inside their row.</div>
+      <div class="principle"><strong>Original controls stay</strong>A tabs or acts, B scrolls/lists, A hold returns or opens USB from root, B hold fast-scrolls. No gesture change.</div>
+    </section>
+
+    <div class="picker" aria-label="Preview screens">
+      <button type="button" data-screen="chat-list" aria-pressed="true">Chat list</button>
+      <button type="button" data-screen="conversation">Conversation</button>
+      <button type="button" data-screen="pending">Send pending</button>
+      <button type="button" data-screen="nodes">Nodes</button>
+      <button type="button" data-screen="details">Node detail</button>
+      <button type="button" data-screen="network">Network</button>
+      <button type="button" data-screen="setup">Setup</button>
+      <button type="button" data-screen="empty">Empty chat</button>
+      <button type="button" data-screen="syncing">Syncing</button>
+    </div>
+
+    <section class="stage">
+      <div class="device-shell" aria-label="M5StickS3 135 by 240 pixel display preview">
+        <div class="display-window">
+          <div class="display">
+            <div class="topbar">
+              <span class="bell" data-status-bell aria-label="Unread message indicator"></span>
+              <span class="node-count" data-node-count>3/9</span>
+              <span class="mesh-state" data-mesh-state>OK</span>
+              <span class="battery"><span class="battery-level">85</span><span class="battery-icon"><span class="battery-fill"></span></span></span>
+            </div>
+
+            <section class="screen chat-list active" data-screen-view="chat-list">
+              <div class="content">
+                <div class="page-title">Chats</div>
+                <div class="page-meta">4 conversations · newest activity</div>
+                <div class="rule"></div>
+                <div class="row selected">
+                  <div class="row-line"><span class="row-name"># LongFast</span><span class="row-time">2m</span></div>
+                  <div class="row-preview">Dawn Trail: At ridge now</div>
+                </div>
+                <div class="row">
+                  <div class="row-line"><span class="row-name">Dawn Trail</span><span class="unread">2</span><span class="row-time">2m</span></div>
+                  <div class="row-preview">At ridge now</div>
+                </div>
+                <div class="row">
+                  <div class="row-line"><span class="row-name">Field Sensor East</span><span class="row-time">18m</span></div>
+                  <div class="row-preview">Battery 81% · position updated</div>
+                </div>
+                <div class="row">
+                  <div class="row-line"><span class="row-name">Unknown node</span><span class="row-time">1h</span></div>
+                  <div class="row-preview">Hello from the mesh</div>
+                </div>
+              </div>
+              <div class="footer">A Open&nbsp;&nbsp; B Scroll<br><span class="hint">A hold Back</span> <span class="hold">· B hold Fast</span></div>
+            </section>
+
+            <section class="screen conversation" data-screen-view="conversation">
+              <div class="content">
+                <div class="page-title"># LongFast</div>
+                <div class="page-meta">4 messages · latest first</div>
+                <div class="rule"></div>
+                <article class="bubble">
+                  <div class="message-meta">Dawn Trail · 2m · 1 hop</div>
+                  <div class="message-copy">At ridge now. Clear view to the south.</div>
+                </article>
+                <article class="bubble mine">
+                  <div class="message-meta">You · 1m</div>
+                  <div class="message-copy">Copy. Testing from trailhead.</div>
+                  <div class="delivery">Delivered · LoRa</div>
+                </article>
+                <article class="bubble">
+                  <div class="message-meta">Field Sensor East · now</div>
+                  <div class="message-copy">Battery 81%; air quality normal.</div>
+                </article>
+              </div>
+              <div class="footer">A Reply&nbsp;&nbsp; B Scroll<br><span class="hint">A hold Back</span> <span class="hold">· B hold Fast</span></div>
+            </section>
+
+            <section class="screen conversation" data-screen-view="pending">
+              <div class="content">
+                <div class="page-title">Dawn Trail</div>
+                <div class="page-meta">Direct message · node selected</div>
+                <div class="rule"></div>
+                <article class="bubble">
+                  <div class="message-meta">Dawn Trail · 2m · SNR +7.5</div>
+                  <div class="message-copy">At ridge now. Clear view to the south.</div>
+                </article>
+                <article class="bubble mine pending">
+                  <div class="message-meta">You · now</div>
+                  <div class="message-copy">Copy. Need a reply when received.</div>
+                  <div class="delivery">Sending… acknowledgement pending</div>
+                </article>
+                <div class="composer"><span class="entry">Range test</span><span class="cursor">_</span></div>
+              </div>
+              <div class="footer">A Send&nbsp;&nbsp; B Next<br><span class="hint">A hold Back</span> <span class="hold">· B hold Fast</span></div>
+            </section>
+
+            <section class="screen nodes" data-screen-view="nodes">
+              <div class="content">
+                <div class="page-title">Nodes</div>
+                <div class="page-meta">3 live · 9 known · heard within 1h</div>
+                <div class="rule"></div>
+                <div class="node-row selected">
+                  <div class="node-line"><span class="node-name">Dawn Trail</span><span class="node-metric">+7.5</span></div>
+                  <div class="node-detail">LoRa · 1 hop · heard 2m ago</div>
+                </div>
+                <div class="node-row">
+                  <div class="node-line"><span class="node-name">Field Sensor East</span><span class="node-metric">+4.1</span></div>
+                  <div class="node-detail">Sensor · 2 hops · heard 18m ago</div>
+                </div>
+                <div class="node-row">
+                  <div class="node-line"><span class="node-name">Unknown node</span><span class="node-metric">−3.0</span></div>
+                  <div class="node-detail">Unknown hardware · heard 41m ago</div>
+                </div>
+                <div class="node-row">
+                  <div class="node-line"><span class="node-name">Ridge Relay</span><span class="node-metric">MQTT</span></div>
+                  <div class="node-detail">Router · route data only</div>
+                </div>
+              </div>
+              <div class="footer">A Info&nbsp;&nbsp; B Scroll<br><span class="hint">A hold Back</span> <span class="hold">· B hold Fast</span></div>
+            </section>
+
+            <section class="screen details" data-screen-view="details">
+              <div class="content">
+                <div class="page-title">Node</div>
+                <div class="page-meta">Selected mesh peer</div>
+                <div class="rule"></div>
+                <div class="identity">
+                  <div class="identity-name">Dawn Trail</div>
+                  <div class="node-id">Client</div>
+                </div>
+                <div class="facts">
+                  <div class="fact"><span class="label">Last heard</span><span class="value">2 minutes ago</span></div>
+                  <div class="fact"><span class="label">Route</span><span class="value">LoRa · 1 hop · SNR +7.5</span></div>
+                  <div class="fact"><span class="label">Position</span><span class="value">1.2 km north-east</span></div>
+                  <div class="fact"><span class="label">Battery</span><span class="value">73% · 3.94 V</span></div>
+                </div>
+                <div class="actions"><div class="action">A Message</div><div class="action muted">Node info</div></div>
+              </div>
+              <div class="footer">A Message<br><span class="hint">A hold Back</span></div>
+            </section>
+
+            <section class="screen network" data-screen-view="network">
+              <div class="content">
+                <div class="page-title">Network</div>
+                <div class="page-meta">Local mesh configuration</div>
+                <div class="rule"></div>
+                <div class="network-card">
+                  <div class="network-name"># LongFast</div>
+                  <div class="network-state">Connected · profile active</div>
+                  <div class="setting"><span>Region</span><span>CN · 478.875 MHz</span></div>
+                  <div class="setting"><span>Preset</span><span>LongFast</span></div>
+                  <div class="setting"><span>Power</span><span>22 dBm</span></div>
+                  <div class="setting"><span>Hop limit</span><span>7</span></div>
+                </div>
+                <div class="page-meta" style="margin-top:8px">Settings remain fixed on device.</div>
+              </div>
+              <div class="footer">A Tab&nbsp;&nbsp; B Setup<br><span class="hint">Profile USB · A+B Rec</span></div>
+            </section>
+
+            <section class="screen setup" data-screen-view="setup">
+              <div class="content">
+                <div class="page-title">Setup</div>
+                <div class="page-meta">Display + alerts</div>
+                <div class="rule"></div>
+                <div class="setup-row selected"><span class="setup-label">› Bright</span><span class="setup-value">75%</span></div>
+                <div class="setup-row"><span class="setup-label">Ring</span><span class="setup-value">On</span></div>
+                <div class="setup-row"><span class="setup-label">Send</span><span class="setup-value">Retro</span></div>
+                <div class="setup-row"><span class="setup-label">Recv</span><span class="setup-value">Retro</span></div>
+                <div class="setup-note">Send: queued + ACK<br>Recv: new message</div>
+              </div>
+              <div class="footer">A Change&nbsp;&nbsp; B Next<br><span class="hint">Tone: A change plays it</span></div>
+            </section>
+
+            <section class="screen empty" data-screen-view="empty">
+              <div class="content">
+                <div class="page-title">Dawn Trail</div>
+                <div class="page-meta">Direct message · node selected</div>
+                <div class="rule"></div>
+                <div class="empty">
+                  <div class="empty-title">No messages yet</div>
+                  <p>Start a direct conversation<br>with this node.</p>
+                </div>
+              </div>
+              <div class="footer">A Reply<br><span class="hint">A hold Back</span></div>
+            </section>
+
+            <section class="screen syncing" data-screen-view="syncing">
+              <div class="content">
+                <div class="page-title">Mesh</div>
+                <div class="page-meta">Preparing local mesh view</div>
+                <div class="rule"></div>
+                <div class="syncing">
+                  <div class="sync-title">Syncing mesh</div>
+                  <p>Loading device and node state.</p>
+                  <div class="sync-steps">
+                    <div>✓ Device ready</div>
+                    <div class="now">• Nodes syncing</div>
+                    <div class="pending">○ Messages ready next</div>
+                  </div>
+                </div>
+              </div>
+              <div class="footer">A Tab&nbsp;&nbsp; B Nodes<br><span class="hint">A hold USB</span></div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <aside class="notes">
+        <h2>Implementation contract</h2>
+        <ul>
+          <li>Panel bounds: normal content <code>x=4…131</code>; top bar <code>y=0…13</code>; content <code>y=17…214</code>; footer <code>y=215…239</code>.</li>
+          <li>Bubble text uses transparent glyph drawing after bubble fill. The current transcript reserves three two-line, 43-pixel bubbles.</li>
+          <li>Every title, tag, and metric gets an explicit width. Overflow truncates at right edge with ellipsis; never starts outside left safe bound.</li>
+          <li>One compact metric string per row. Signal, route, and age stay readable instead of competing chips.</li>
+          <li>Keep current A/B navigation model exactly. Rename regular UI around mesh concepts; leave USB bridge/recovery behavior intact and developer-only.</li>
+        </ul>
+      </aside>
+    </section>
+  </main>
+
+  <script>
+    const buttons = document.querySelectorAll('[data-screen]');
+    const screens = document.querySelectorAll('[data-screen-view]');
+    const statusBell = document.querySelector('[data-status-bell]');
+    const nodeCount = document.querySelector('[data-node-count]');
+    const meshState = document.querySelector('[data-mesh-state]');
+
+    function selectScreen(name) {
+      buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.screen === name)));
+      screens.forEach((screen) => screen.classList.toggle('active', screen.dataset.screenView === name));
+      const syncing = name === 'syncing';
+      const pending = name === 'pending';
+      statusBell.className = `bell${syncing ? ' wait' : pending ? ' alert' : ''}`;
+      nodeCount.textContent = syncing ? '0/0' : '3/9';
+      meshState.textContent = syncing ? 'SYNC' : pending ? 'SEND' : 'OK';
+    }
+
+    buttons.forEach((button) => button.addEventListener('click', () => selectScreen(button.dataset.screen)));
+  </script>
+</body>
+</html>

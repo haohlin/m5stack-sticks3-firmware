@@ -8,7 +8,7 @@
 // per-node hardware and mesh data without mixing it into conversation history.
 enum class UiPage : uint8_t { Chats, Mesh, Radio };
 
-enum class UiLevel : uint8_t { Root, ChatList, Conversation, ReplyComposer, NodeList, NodeDetails };
+enum class UiLevel : uint8_t { Root, ChatList, Conversation, ReplyComposer, NodeList, NodeDetails, Setup };
 
 enum class UiAction : uint8_t {
     None,
@@ -18,6 +18,8 @@ enum class UiAction : uint8_t {
     OpenConversation,
     OpenReplyComposer,
     SendSelectedTemplate,
+    OpenSetup,
+    AdjustSetupSetting,
     OpenUsbBridge,
 };
 
@@ -41,6 +43,7 @@ class UiModel {
     uint8_t nodeIndex() const { return nodeIndex_; }
     uint8_t templateIndex() const { return templateIndex_; }
     uint8_t messageIndex() const { return messageIndex_; }
+    uint8_t setupIndex() const { return setupIndex_; }
 
     void setTargetCount(uint8_t value)
     {
@@ -100,6 +103,9 @@ class UiModel {
             enterReply(UiLevel::Conversation);
             return UiAction::OpenReplyComposer;
         }
+        if (level_ == UiLevel::Setup) {
+            return UiAction::AdjustSetupSetting;
+        }
         return UiAction::SendSelectedTemplate;
     }
 
@@ -116,7 +122,9 @@ class UiModel {
                 level_ = UiLevel::NodeList;
                 return UiAction::OpenNodeList;
             }
-            return UiAction::None;
+            level_ = UiLevel::Setup;
+            setupIndex_ = 0;
+            return UiAction::OpenSetup;
         }
         if (level_ == UiLevel::ChatList) {
             targetIndex_ = static_cast<uint8_t>((targetIndex_ + 1) % targetCount_);
@@ -126,6 +134,8 @@ class UiModel {
             templateIndex_ = static_cast<uint8_t>((templateIndex_ + 1) % kTemplateCount);
         } else if (level_ == UiLevel::NodeList && nodeCount_ > 0) {
             nodeIndex_ = static_cast<uint8_t>((nodeIndex_ + 1) % nodeCount_);
+        } else if (level_ == UiLevel::Setup) {
+            setupIndex_ = static_cast<uint8_t>((setupIndex_ + 1) % kSetupSettingCount);
         }
         return UiAction::None;
     }
@@ -136,7 +146,7 @@ class UiModel {
     UiAction fastScroll()
     {
         if (level_ == UiLevel::ChatList || level_ == UiLevel::Conversation || level_ == UiLevel::ReplyComposer ||
-            level_ == UiLevel::NodeList) {
+            level_ == UiLevel::NodeList || level_ == UiLevel::Setup) {
             return tapB();
         }
         return UiAction::None;
@@ -168,6 +178,17 @@ class UiModel {
         }
     }
 
+    // A newly arrived message should replace an older transcript view only
+    // when that exact chat is currently open.
+    bool revealLatestIncoming(uint32_t activeTarget, uint32_t incomingTarget)
+    {
+        if (level_ != UiLevel::Conversation || activeTarget != incomingTarget) {
+            return false;
+        }
+        messageIndex_ = 0;
+        return true;
+    }
+
   private:
     void enterReply(UiLevel returnLevel)
     {
@@ -177,6 +198,7 @@ class UiModel {
     }
 
     static constexpr uint8_t kTemplateCount = 11;
+    static constexpr uint8_t kSetupSettingCount = 4;
     UiPage page_ = UiPage::Chats;
     UiLevel level_ = UiLevel::Root;
     UiLevel replyReturnLevel_ = UiLevel::Conversation;
@@ -188,4 +210,5 @@ class UiModel {
     uint8_t nodeIndex_ = 0;
     uint8_t templateIndex_ = 0;
     uint8_t messageIndex_ = 0;
+    uint8_t setupIndex_ = 0;
 };

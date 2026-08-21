@@ -3,6 +3,8 @@
 #include "u184_client.h"
 
 #include "channel_diagnostics.h"
+#include "node_display_name.h"
+#include "notification_tones.h"
 #include "radio_profile.h"
 #include "target_route.h"
 
@@ -50,6 +52,10 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     lastQueueResult_ = -1;
     queueFree_ = 0;
     queueMax_ = 0;
+    lastQueuedMessageId_ = 0;
+    pendingDirectMessageId_ = 0;
+    pendingDirectMessagePeer_ = 0;
+    lastDeliveredMessageId_ = 0;
     sessionPasskey_.size = 0;
     handshake_ = Handshake::Config;
     setStatus("requesting config");
@@ -103,6 +109,9 @@ bool U184Client::sendAdmin(const meshtastic_AdminMessage &admin, bool wantRespon
     packet.from = 0;
     packet.to = myNodeNum_;
     packet.id = esp_random();
+    if (packet.id == 0) {
+        packet.id = 1;
+    }
     packet.channel = 0;
     packet.want_ack = true;
     packet.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
@@ -161,6 +170,9 @@ bool U184Client::sendTextToTarget(const char *text, uint32_t target)
 
     meshtastic_MeshPacket packet = meshtastic_MeshPacket_init_default;
     packet.id = esp_random();
+    if (packet.id == 0) {
+        packet.id = 1;
+    }
     packet.to = meshDestinationForTarget(target);
     packet.channel = 0;
     packet.want_ack = targetWantsAcknowledgement(target);
@@ -176,6 +188,11 @@ bool U184Client::sendTextToTarget(const char *text, uint32_t target)
     const bool sent = sendToRadio(toRadio);
     if (sent) {
         messages_.addOutgoing(target, text, millis());
+        lastQueuedMessageId_ = packet.id;
+        if (targetWantsAcknowledgement(target)) {
+            pendingDirectMessageId_ = packet.id;
+            pendingDirectMessagePeer_ = target;
+        }
     }
     setStatus(sent ? "message queued" : "send failed");
     return sent;
@@ -274,6 +291,21 @@ uint8_t U184Client::activeNodeCount(uint32_t now) const
     return count;
 }
 
+void U184Client::nodeDisplayName(uint32_t nodeNum, char *name, size_t nameSize) const
+{
+    if (name == nullptr || nameSize == 0) {
+        return;
+    }
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        const U184Node &node = nodes_[i];
+        if (node.nodeNum == nodeNum) {
+            describeNodeDisplayName(node.longName, node.shortName, name, nameSize);
+            return;
+        }
+    }
+    describeNodeDisplayName(nullptr, nullptr, name, nameSize);
+}
+
 bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active, uint32_t now) const
 {
     if (name == nullptr || nameSize == 0) {
@@ -294,7 +326,7 @@ bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t na
         }
         if (remoteIndex == index) {
             target = node.nodeNum;
-            snprintf(name, nameSize, "%s", node.longName[0] == '\0' ? "Unknown" : node.longName);
+            nodeDisplayName(node.nodeNum, name, nameSize);
             active = true;
             return true;
         }
@@ -581,16 +613,38 @@ void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet
     if (ready() && packet.from != 0) {
         markNodeLive(packet.from, now);
     }
+    if (packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP) {
+        meshtastic_Routing routing = meshtastic_Routing_init_default;
+        pb_istream_t stream = pb_istream_from_buffer(packet.decoded.payload.bytes, packet.decoded.payload.size);
+        const bool routingDecoded = pb_decode(&stream, meshtastic_Routing_fields, &routing);
+        const bool deliverySucceeded = routingDecoded && routing.error_reason == meshtastic_Routing_Error_NONE;
+        if (isMatchingDirectMessageAck(pendingDirectMessageId_, pendingDirectMessagePeer_, myNodeNum_, packet.from, packet.to,
+                                       packet.decoded.request_id, deliverySucceeded)) {
+            lastDeliveredMessageId_ = pendingDirectMessageId_;
+            pendingDirectMessageId_ = 0;
+            pendingDirectMessagePeer_ = 0;
+            setStatus("direct delivered");
+            return;
+        }
+    }
     if (packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP ||
         packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_COMPRESSED_APP) {
         const size_t length = std::min(static_cast<size_t>(packet.decoded.payload.size), sizeof(latestText_) - 1);
         memcpy(latestText_, packet.decoded.payload.bytes, length);
         latestText_[length] = '\0';
-        snprintf(latestFrom_, sizeof(latestFrom_), "!%08lx", static_cast<unsigned long>(packet.from));
+        nodeDisplayName(packet.from, latestFrom_, sizeof(latestFrom_));
         const uint32_t target = messageTargetForIncoming(packet.to, packet.from);
         messages_.addIncoming(packet.from, target, latestText_, now);
         latestReceivedMs_ = now;
         setStatus("message received");
+    } else if (packet.decoded.portnum == meshtastic_PortNum_NODEINFO_APP) {
+        meshtastic_User user = meshtastic_User_init_default;
+        pb_istream_t stream = pb_istream_from_buffer(packet.decoded.payload.bytes, packet.decoded.payload.size);
+        if (packet.from != 0 && pb_decode(&stream, meshtastic_User_fields, &user)) {
+            // Same live identity source used by Meshtastic's NodeInfoModule:
+            // NODEINFO_APP payload is a User record owned by packet.from.
+            updateNodeIdentity(packet.from, user, now);
+        }
     } else if (packet.decoded.portnum == meshtastic_PortNum_ADMIN_APP) {
         consumeAdmin(now, packet.decoded.payload);
     }
@@ -690,8 +744,45 @@ void U184Client::addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uin
         if (node.shortName[0] != '\0') {
             snprintf(node.longName, sizeof(node.longName), "%s", node.shortName);
         } else {
-            snprintf(node.longName, sizeof(node.longName), "!%08lx", static_cast<unsigned long>(node.nodeNum));
+            snprintf(node.longName, sizeof(node.longName), "%s", "Unknown node");
         }
+    }
+}
+
+void U184Client::updateNodeIdentity(uint32_t nodeNum, const meshtastic_User &user, uint32_t now)
+{
+    if (user.long_name[0] == '\0' && user.short_name[0] == '\0') {
+        return;
+    }
+    U184Node *node = nullptr;
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (nodes_[i].nodeNum == nodeNum) {
+            node = &nodes_[i];
+            break;
+        }
+    }
+    if (node == nullptr) {
+        if (nodeCount_ >= kMaxNodes) {
+            return;
+        }
+        node = &nodes_[nodeCount_++];
+        memset(node, 0, sizeof(*node));
+        node->nodeNum = nodeNum;
+        node->isMine = nodeNum == myNodeNum_;
+    }
+
+    const bool changed = strcmp(node->longName, user.long_name) != 0 || strcmp(node->shortName, user.short_name) != 0 ||
+                         node->hardwareModel != user.hw_model || node->role != user.role;
+    snprintf(node->longName, sizeof(node->longName), "%s", user.long_name);
+    snprintf(node->shortName, sizeof(node->shortName), "%s", user.short_name);
+    node->hardwareModel = user.hw_model;
+    node->role = user.role;
+    if (node->longName[0] == '\0') {
+        describeNodeDisplayName(nullptr, node->shortName, node->longName, sizeof(node->longName));
+    }
+    node->lastLivePacketMs = now;
+    if (changed) {
+        ++nodeRevision_;
     }
 }
 

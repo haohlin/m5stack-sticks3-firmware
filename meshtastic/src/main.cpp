@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <M5Unified.h>
+#include <Preferences.h>
 
 #include "debug_command.h"
+#include "device_settings.h"
+#include "notification_tones.h"
 #include "radio_profile.h"
 #include "u184_client.h"
 #include "u184_power_cycle.h"
@@ -25,11 +28,13 @@ constexpr uint8_t kChatRows = 4;
 constexpr uint8_t kTranscriptRows = 3;
 constexpr uint8_t kTemplateRows = 6;
 constexpr int16_t kStatusBarHeight = 14;
-constexpr int16_t kStatusTextX = 31;
+constexpr int16_t kStatusTextX = 15;
 constexpr int16_t kBatteryWidth = 22;
 constexpr int16_t kPortraitWidth = 135;
 constexpr uint8_t kStatusTextMaxCharacters = 9; // "24/24 REC"
 constexpr uint16_t kFocusedRowColor = 0x0018;
+constexpr uint16_t kIncomingBubbleColor = 0x1245;
+constexpr uint16_t kOutgoingBubbleColor = 0x210d;
 
 static_assert(kStatusTextX + kStatusTextMaxCharacters * 6 <= kPortraitWidth - kBatteryWidth - 2,
               "Status text must fit beside battery icon");
@@ -45,6 +50,7 @@ Mode mode = Mode::Ui;
 UiModel uiModel;
 U184Client u184;
 M5Canvas uiCanvas(&M5.Display);
+DeviceSettings deviceSettings;
 bool displayDirty = true;
 bool aHoldFired = false;
 bool bHoldFired = false;
@@ -55,6 +61,8 @@ uint32_t lastStatusBarRefreshMs = 0;
 uint32_t lastNodeRefreshMs = 0;
 uint32_t lastBScrollMs = 0;
 uint32_t lastIncomingAlertMs = 0;
+uint32_t lastQueuedAlertId = 0;
+uint32_t lastDeliveredAlertId = 0;
 uint32_t lastNodeRevision = 0;
 bool lastReadyState = false;
 uint8_t unreadMessages = 0;
@@ -62,12 +70,91 @@ char debugCommand[20] = {};
 uint8_t debugCommandLength = 0;
 uint32_t flashBridgeLastUsbByteMs = 0;
 
+constexpr const char *kSettingsNamespace = "sticksetup";
+
+DeviceSetting selectedDeviceSetting()
+{
+    return static_cast<DeviceSetting>(uiModel.setupIndex());
+}
+
+void applyDeviceSettings()
+{
+    M5.Display.setBrightness(displayBrightness(deviceSettings.brightnessPercent));
+    if (!deviceSettings.ringEnabled) {
+        M5.Speaker.stop(0);
+    }
+}
+
+void loadDeviceSettings()
+{
+    Preferences preferences;
+    if (!preferences.begin(kSettingsNamespace, true)) {
+        applyDeviceSettings();
+        return;
+    }
+    DeviceSettings stored;
+    stored.brightnessPercent = preferences.getUChar("bright", stored.brightnessPercent);
+    stored.ringEnabled = preferences.getBool("ring", stored.ringEnabled);
+    stored.sendTone = static_cast<RingTone>(preferences.getUChar("send", static_cast<uint8_t>(stored.sendTone)));
+    stored.receiveTone = static_cast<RingTone>(preferences.getUChar("recv", static_cast<uint8_t>(stored.receiveTone)));
+    preferences.end();
+    deviceSettings = normalizedDeviceSettings(stored);
+    applyDeviceSettings();
+}
+
+void saveDeviceSettings()
+{
+    Preferences preferences;
+    if (!preferences.begin(kSettingsNamespace, false)) {
+        return;
+    }
+    preferences.putUChar("bright", deviceSettings.brightnessPercent);
+    preferences.putBool("ring", deviceSettings.ringEnabled);
+    preferences.putUChar("send", static_cast<uint8_t>(deviceSettings.sendTone));
+    preferences.putUChar("recv", static_cast<uint8_t>(deviceSettings.receiveTone));
+    preferences.end();
+}
+
+void textWithin(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, int16_t right,
+                bool emphasized = false)
+{
+    if (value == nullptr || right <= x) {
+        return;
+    }
+    uiCanvas.setFont(emphasized ? &fonts::Font8x8C64 : &fonts::Font0);
+    uiCanvas.setTextSize(size);
+    uiCanvas.setTextColor(color);
+    const size_t sourceLength = strlen(value);
+    size_t length = sourceLength < 63 ? sourceLength : 63;
+    bool shortened = length != sourceLength;
+    char bounded[64] = {};
+    while (length != 0) {
+        memcpy(bounded, value, length);
+        bounded[length] = '\0';
+        if (shortened) {
+            if (length > 2) {
+                bounded[length - 2] = '.';
+                bounded[length - 1] = '.';
+            } else {
+                bounded[length - 1] = '.';
+            }
+        }
+        if (uiCanvas.textWidth(bounded) <= right - x) {
+            break;
+        }
+        --length;
+        shortened = true;
+    }
+    if (length == 0) {
+        return;
+    }
+    uiCanvas.setCursor(x, y);
+    uiCanvas.print(bounded);
+}
+
 void text(int16_t x, int16_t y, const char *value, uint16_t color = TFT_WHITE, uint8_t size = 1)
 {
-    uiCanvas.setTextSize(size);
-    uiCanvas.setTextColor(color, TFT_BLACK);
-    uiCanvas.setCursor(x, y);
-    uiCanvas.print(value);
+    textWithin(x, y, value, color, size, uiCanvas.width() - 4);
 }
 
 void line(int16_t y, uint16_t color = TFT_DARKGREY)
@@ -80,17 +167,19 @@ void clippedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_
     char clipped[32] = {};
     const char *source = value == nullptr ? "" : value;
     const size_t sourceLength = strlen(source);
-    const size_t length = sourceLength > characters ? characters : sourceLength;
+    const size_t requestedLength = characters < sizeof(clipped) - 1 ? characters : sizeof(clipped) - 1;
+    const size_t length = sourceLength > requestedLength ? requestedLength : sourceLength;
     memcpy(clipped, source, length);
-    if (sourceLength > characters && characters > 1) {
-        clipped[characters - 1] = '.';
+    if (sourceLength > requestedLength && requestedLength > 1) {
+        clipped[length - 1] = '.';
     }
     text(x, y, clipped, color, size);
 }
 
-void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, uint8_t lines)
+void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, uint8_t lines,
+                 bool emphasized = false)
 {
-    const uint8_t charsPerLine = size == 1 ? 20 : 10;
+    const uint8_t charsPerLine = emphasized ? 15 : (size == 1 ? 20 : 10);
     const uint8_t lineHeight = size == 1 ? 10 : 17;
     const char *cursor = value == nullptr ? "" : value;
     for (uint8_t row = 0; row < lines && *cursor; ++row) {
@@ -99,7 +188,7 @@ void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_
         const size_t count = remaining > charsPerLine ? charsPerLine : remaining;
         memcpy(chunk, cursor, count);
         chunk[count] = '\0';
-        text(x, y + row * lineHeight, chunk, color, size);
+        textWithin(x, y + row * lineHeight, chunk, color, size, uiCanvas.width() - 7, emphasized);
         cursor += count;
     }
 }
@@ -114,6 +203,20 @@ bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)
     return u184.targetAt(uiModel.targetIndex(), target, name, nameSize, active, millis());
 }
 
+void describeMessageActor(const MessageRecord &message, char *name, size_t nameSize)
+{
+    if (name == nullptr || nameSize == 0) {
+        return;
+    }
+    if (message.outgoing && message.target == MessageStore::kPrimaryTarget) {
+        snprintf(name, nameSize, "%s", "ME");
+        return;
+    }
+    char nodeName[37] = {};
+    u184.nodeDisplayName(message.peer, nodeName, sizeof(nodeName));
+    snprintf(name, nameSize, "%s %s", message.outgoing ? "TO" : "FROM", nodeName);
+}
+
 void syncUiModel(uint32_t now)
 {
     uiModel.setTargetCount(u184.targetCount(now));
@@ -123,6 +226,34 @@ void syncUiModel(uint32_t now)
     bool active = false;
     if (selectedTarget(target, name, sizeof(name), active)) {
         uiModel.setSelectedMessageCount(u184.messageCountForTarget(target));
+    }
+}
+
+void playNotificationTone(NotificationTone tone)
+{
+    if (!deviceSettings.ringEnabled) {
+        return;
+    }
+    const RingTone selectedTone = tone == NotificationTone::IncomingMessage ? deviceSettings.receiveTone : deviceSettings.sendTone;
+    const ToneSequence &sequence = notificationTone(tone, selectedTone);
+    for (uint8_t index = 0; index < sequence.noteCount; ++index) {
+        const ToneNote &note = sequence.notes[index];
+        M5.Speaker.tone(note.frequencyHz, note.durationMs, 0, index == 0);
+    }
+}
+
+void adjustSelectedDeviceSetting()
+{
+    const DeviceSetting setting = selectedDeviceSetting();
+    if (!adjustDeviceSetting(deviceSettings, setting)) {
+        return;
+    }
+    applyDeviceSettings();
+    saveDeviceSettings();
+    if (deviceSettings.ringEnabled && setting == DeviceSetting::SendTone) {
+        playNotificationTone(NotificationTone::MessageQueued);
+    } else if (deviceSettings.ringEnabled && setting == DeviceSetting::ReceiveTone) {
+        playNotificationTone(NotificationTone::IncomingMessage);
     }
 }
 
@@ -157,23 +288,15 @@ void drawBattery(int16_t x, int16_t y, int32_t percentage)
     }
 }
 
-void drawNodeIcon(int16_t x, int16_t y)
-{
-    uiCanvas.fillCircle(x + 4, y + 4, 3, TFT_WHITE);
-    uiCanvas.fillCircle(x + 11, y + 4, 3, TFT_WHITE);
-    uiCanvas.fillRoundRect(x + 1, y + 8, 13, 5, 2, TFT_WHITE);
-}
-
 void drawStatusBar()
 {
     uiCanvas.fillRect(0, 0, uiCanvas.width(), kStatusBarHeight, TFT_DARKCYAN);
     drawBell(1, 0, unreadMessages != 0);
-    drawNodeIcon(15, 0);
     const int32_t battery = M5.Power.getBatteryLevel();
     char value[16] = {};
     snprintf(value, sizeof(value), "%u/%u %s", static_cast<unsigned>(u184.activeNodeCount(millis())),
              static_cast<unsigned>(u184.knownRemoteNodeCount()), linkState());
-    text(kStatusTextX, 2, value, TFT_WHITE, 1);
+    textWithin(kStatusTextX, 2, value, TFT_WHITE, 1, uiCanvas.width() - kBatteryWidth - 2);
     drawBattery(uiCanvas.width() - kBatteryWidth, 2, battery);
     line(kStatusBarHeight - 1, TFT_CYAN);
 }
@@ -196,7 +319,7 @@ void drawChatList()
     char title[32] = {};
     snprintf(title, sizeof(title), "CHATS  %u/%u", static_cast<unsigned>(selected + 1), static_cast<unsigned>(count));
     text(4, 28, title, TFT_CYAN, 1);
-    text(74, 28, "PRIMARY + NODES", TFT_DARKGREY, 1);
+    text(95, 28, "MESH", TFT_MAGENTA, 1);
     line(42);
 
     for (uint8_t row = 0; row < kChatRows && first + row < count; ++row) {
@@ -219,8 +342,10 @@ void drawChatList()
         if (latest == nullptr) {
             text(6, y + 12, "No messages", TFT_DARKGREY, 1);
         } else {
-            char preview[31] = {};
-            snprintf(preview, sizeof(preview), "%s %s", latest->outgoing ? "ME:" : "IN:", latest->text);
+            char actor[48] = {};
+            describeMessageActor(*latest, actor, sizeof(actor));
+            char preview[64] = {};
+            snprintf(preview, sizeof(preview), "%s: %s", actor, latest->text);
             clippedText(6, y + 12, preview, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1, 20);
         }
         char state[24] = {};
@@ -229,7 +354,7 @@ void drawChatList()
                  u184.messageCountForTarget(target) == 1 ? "" : "s");
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
     }
-    drawFooter("A OPEN  B SCROLL", "A hold BACK / B hold FAST");
+    drawFooter("A OPEN  B SCROLL", "A hold BACK / B FAST");
 }
 
 void drawRootChats()
@@ -242,8 +367,8 @@ void drawRootChats()
     if (latest == nullptr) {
         text(6, 84, "No messages yet", TFT_YELLOW, 1);
     } else {
-        char sender[22] = {};
-        snprintf(sender, sizeof(sender), "%s !%08lx", latest->outgoing ? "ME" : "LATEST", static_cast<unsigned long>(latest->peer));
+        char sender[48] = {};
+        describeMessageActor(*latest, sender, sizeof(sender));
         text(6, 80, sender, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1);
         wrappedText(6, 94, latest->text, TFT_WHITE, 1, 3);
     }
@@ -252,7 +377,7 @@ void drawRootChats()
              static_cast<unsigned>(u184.activeNodeCount(now)));
     text(6, 157, summary, TFT_LIGHTGREY, 1);
     text(6, 176, "B opens scrollable chat list", TFT_DARKGREY, 1);
-    drawFooter("A TAB", "B OPEN CHATS / A hold USB");
+    drawFooter("A TAB", "B CHATS / A hold USB");
 }
 
 void drawRootMesh()
@@ -379,7 +504,7 @@ void drawNodeList()
         }
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
     }
-    drawFooter("A INFO  B SCROLL", "A hold BACK / B hold FAST");
+    drawFooter("A INFO  B SCROLL", "A hold BACK / B FAST");
 }
 
 void drawNodeDetails()
@@ -397,9 +522,7 @@ void drawNodeDetails()
     text(4, 28, "NODE INFO", TFT_CYAN, 1);
     clippedText(4, 40, node->longName, TFT_WHITE, 1, 20);
     line(51);
-    char identity[28] = {};
-    snprintf(identity, sizeof(identity), "!%08lx  %s", static_cast<unsigned long>(node->nodeNum), node->isMine ? "THIS U184" : "REMOTE");
-    text(5, 58, identity, TFT_LIGHTGREY, 1);
+    text(5, 58, node->isMine ? "THIS U184" : "REMOTE NODE", TFT_LIGHTGREY, 1);
     char type[31] = {};
     snprintf(type, sizeof(type), "%s / %s", hardware, roleName(node->role));
     clippedText(5, 72, type, TFT_WHITE, 1, 20);
@@ -441,13 +564,13 @@ void drawNodeDetails()
 
 void drawMessageBubble(int16_t y, const MessageRecord &message)
 {
-    const uint16_t fill = message.outgoing ? TFT_DARKCYAN : TFT_DARKGREY;
+    const uint16_t fill = message.outgoing ? kOutgoingBubbleColor : kIncomingBubbleColor;
     const uint16_t sender = message.outgoing ? TFT_CYAN : TFT_GREEN;
     uiCanvas.fillRoundRect(3, y, uiCanvas.width() - 6, 43, 3, fill);
-    char title[20] = {};
-    snprintf(title, sizeof(title), "%s !%08lx", message.outgoing ? "ME" : "FROM", static_cast<unsigned long>(message.peer));
+    char title[48] = {};
+    describeMessageActor(message, title, sizeof(title));
     text(7, y + 4, title, sender, 1);
-    wrappedText(7, y + 16, message.text, TFT_WHITE, 1, 2);
+    wrappedText(7, y + 16, message.text, TFT_WHITE, 1, 2, true);
 }
 
 void drawConversation()
@@ -474,7 +597,7 @@ void drawConversation()
             }
         }
     }
-    drawFooter("A REPLY  B SCROLL", "A hold BACK / B hold FAST");
+    drawFooter("A REPLY  B SCROLL", "A hold BACK / B FAST");
 }
 
 void drawReplyComposer()
@@ -501,7 +624,7 @@ void drawReplyComposer()
         snprintf(row, sizeof(row), "%c %s", selected ? '>' : ' ', kTemplates[i]);
         text(7, y, row, selected ? TFT_GREEN : TFT_WHITE, 1);
     }
-    drawFooter("A SEND  B NEXT", "A hold BACK / B hold FAST");
+    drawFooter("A SEND  B NEXT", "A hold BACK / B FAST");
 }
 
 void drawRadio()
@@ -517,7 +640,36 @@ void drawRadio()
     text(4, 113, expectedRadioProfile() ? "Profile active" : "Change only by USB",
          expectedRadioProfile() ? TFT_GREEN : TFT_YELLOW, 1);
     text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
-    drawFooter("A TAB", "Profile USB-only / A+B REC");
+    drawFooter("A TAB  B SETUP", "Profile: USB / A+B REC");
+}
+
+void drawSetupRow(int16_t y, uint8_t index, const char *label, const char *value)
+{
+    const bool selected = uiModel.setupIndex() == index;
+    if (selected) {
+        uiCanvas.fillRoundRect(3, y - 3, uiCanvas.width() - 6, 21, 3, kFocusedRowColor);
+    }
+    char row[27] = {};
+    snprintf(row, sizeof(row), "%c %s  %s", selected ? '>' : ' ', label, value);
+    textWithin(7, y, row, selected ? TFT_GREEN : TFT_WHITE, 1, uiCanvas.width() - 5, selected);
+}
+
+void drawSetup()
+{
+    text(4, 28, "SETUP", TFT_CYAN, 2);
+    text(4, 45, "DISPLAY + ALERTS", TFT_DARKGREY, 1);
+    line(52);
+
+    char brightness[8] = {};
+    snprintf(brightness, sizeof(brightness), "%u%%", static_cast<unsigned>(deviceSettings.brightnessPercent));
+    drawSetupRow(60, 0, "BRIGHT", brightness);
+    drawSetupRow(88, 1, "RING", deviceSettings.ringEnabled ? "ON" : "OFF");
+    drawSetupRow(116, 2, "SEND", ringToneName(deviceSettings.sendTone));
+    drawSetupRow(144, 3, "RECV", ringToneName(deviceSettings.receiveTone));
+
+    text(7, 177, "SEND: queued + ACK", TFT_DARKGREY, 1);
+    text(7, 190, "RECV: new message", TFT_DARKGREY, 1);
+    drawFooter("A CHANGE  B NEXT", "Tone: A change plays it");
 }
 
 void drawBridge()
@@ -561,6 +713,8 @@ void drawUi()
         drawNodeList();
     } else if (uiModel.level() == UiLevel::NodeDetails) {
         drawNodeDetails();
+    } else if (uiModel.level() == UiLevel::Setup) {
+        drawSetup();
     } else {
         switch (uiModel.page()) {
         case UiPage::Chats:
@@ -680,10 +834,14 @@ void execute(UiAction action)
         }
         break;
     }
+    case UiAction::AdjustSetupSetting:
+        adjustSelectedDeviceSetting();
+        break;
     case UiAction::OpenUsbBridge:
         enterRawBridge(Mode::Bridge);
         return;
     case UiAction::OpenReplyComposer:
+    case UiAction::OpenSetup:
     case UiAction::None:
         break;
     }
@@ -858,6 +1016,7 @@ void setup()
     M5.begin(config);
     M5.Speaker.setVolume(64);
     M5.Display.setRotation(0);
+    loadDeviceSettings();
     uiCanvas.setColorDepth(16);
     uiCanvas.createSprite(M5.Display.width(), M5.Display.height());
     uiCanvas.setTextWrap(false, false);
@@ -877,14 +1036,38 @@ void loop()
     if (mode == Mode::Ui) {
         const uint32_t now = millis();
         u184.loop(now);
+        bool incomingMessage = false;
         const MessageRecord *latest = u184.newestMessage();
         if (latest != nullptr && !latest->outgoing && latest->receivedAtMs != 0 && latest->receivedAtMs != lastIncomingAlertMs) {
             lastIncomingAlertMs = latest->receivedAtMs;
-            if (unreadMessages < 99) {
+            uint32_t activeTarget = MessageStore::kPrimaryTarget;
+            char name[37] = {};
+            bool active = false;
+            const bool activeConversationUpdated = selectedTarget(activeTarget, name, sizeof(name), active) &&
+                                                   uiModel.revealLatestIncoming(activeTarget, latest->target);
+            if (!activeConversationUpdated && unreadMessages < 99) {
                 ++unreadMessages;
             }
-            M5.Speaker.tone(1760, 90);
+            incomingMessage = true;
             displayDirty = true;
+        }
+        const uint32_t queuedMessageId = u184.lastQueuedMessageId();
+        const bool messageQueued = queuedMessageId != 0 && queuedMessageId != lastQueuedAlertId;
+        if (messageQueued) {
+            lastQueuedAlertId = queuedMessageId;
+        }
+        const uint32_t deliveredMessageId = u184.lastDeliveredMessageId();
+        const bool directMessageDelivered = deliveredMessageId != 0 && deliveredMessageId != lastDeliveredAlertId;
+        if (directMessageDelivered) {
+            lastDeliveredAlertId = deliveredMessageId;
+        }
+        if (incomingMessage) {
+            playNotificationTone(NotificationTone::IncomingMessage);
+        } else if (directMessageDelivered) {
+            playNotificationTone(NotificationTone::DirectMessageDelivered);
+            displayDirty = true;
+        } else if (messageQueued) {
+            playNotificationTone(NotificationTone::MessageQueued);
         }
         syncUiModel(now);
         if (u184.ready() != lastReadyState) {

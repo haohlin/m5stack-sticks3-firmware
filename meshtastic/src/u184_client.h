@@ -51,11 +51,14 @@ class U184Client {
     float distanceToMineKm(uint32_t nodeNum) const;
     uint8_t targetCount(uint32_t now) const;
     uint8_t activeNodeCount(uint32_t now) const;
+    void nodeDisplayName(uint32_t nodeNum, char *name, size_t nameSize) const;
     bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active, uint32_t now) const;
     uint8_t targetIndexForNode(uint32_t nodeNum, uint32_t now) const;
     uint8_t messageCountForTarget(uint32_t target) const { return messages_.countForTarget(target); }
     const MessageRecord *messageForTarget(uint32_t target, uint8_t index) const { return messages_.forTarget(target, index); }
     const MessageRecord *newestMessage() const { return messages_.newest(); }
+    uint32_t lastQueuedMessageId() const { return lastQueuedMessageId_; }
+    uint32_t lastDeliveredMessageId() const { return lastDeliveredMessageId_; }
     const char *latestText() const { return latestText_; }
     const char *latestFrom() const { return latestFrom_; }
     uint32_t latestReceivedMs() const { return latestReceivedMs_; }
@@ -103,6 +106,7 @@ class U184Client {
     void beginNodeRefresh();
     void commitNodeRefresh();
     void addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uint8_t &count);
+    void updateNodeIdentity(uint32_t nodeNum, const meshtastic_User &user, uint32_t now);
     void markNodeLive(uint32_t nodeNum, uint32_t now);
     bool nodeIsActive(const U184Node &node, uint32_t now) const;
 
@@ -138,7 +142,11 @@ class U184Client {
     MessageStore messages_;
     meshtastic_AdminMessage_session_passkey_t sessionPasskey_ = {};
     char latestText_[161] = "No messages yet";
-    char latestFrom_[12] = "mesh";
+    char latestFrom_[37] = "mesh";
     uint32_t latestReceivedMs_ = 0;
+    uint32_t lastQueuedMessageId_ = 0;
+    uint32_t pendingDirectMessageId_ = 0;
+    uint32_t pendingDirectMessagePeer_ = 0;
+    uint32_t lastDeliveredMessageId_ = 0;
     char lastStatus_[34] = "starting";
 };

@@ -1,7 +1,10 @@
 #include "ui_model.h"
 #include "channel_diagnostics.h"
 #include "debug_command.h"
+#include "device_settings.h"
 #include "message_store.h"
+#include "node_display_name.h"
+#include "notification_tones.h"
 #include "radio_profile.h"
 #include "target_route.h"
 #include "u184_power_cycle.h"
@@ -16,6 +19,14 @@ int main()
     assert(targetWantsAcknowledgement(0x35362f79));
     assert(messageTargetForIncoming(kMeshBroadcastNode, 0x35362f79) == MessageStore::kPrimaryTarget);
     assert(messageTargetForIncoming(0x12345678, 0x35362f79) == 0x35362f79);
+
+    char nodeDisplayName[37] = {};
+    describeNodeDisplayName("Meshtastic 0e64", "0e64", nodeDisplayName, sizeof(nodeDisplayName));
+    assert(strcmp(nodeDisplayName, "Meshtastic 0e64") == 0);
+    describeNodeDisplayName("", "0e64", nodeDisplayName, sizeof(nodeDisplayName));
+    assert(strcmp(nodeDisplayName, "0e64") == 0);
+    describeNodeDisplayName(nullptr, "", nodeDisplayName, sizeof(nodeDisplayName));
+    assert(strcmp(nodeDisplayName, "Unknown node") == 0);
 
     MessageStore messages;
     messages.addIncoming(0x75ee0e64, MessageStore::kPrimaryTarget, "channel hello", 10);
@@ -58,6 +69,51 @@ int main()
     assert(parseDebugCommand("flash-bridge") == DebugCommand::EnterFlashBridge);
     assert(parseDebugCommand("cycle-u184") == DebugCommand::CycleU184);
     assert(parseDebugCommand("unknown") == DebugCommand::Unknown);
+
+    // Notification sounds must distinguish inbound traffic, local queue
+    // acceptance, and a verified direct-message acknowledgement.
+    const ToneSequence &incomingTone = notificationTone(NotificationTone::IncomingMessage);
+    assert(incomingTone.noteCount == 3);
+    assert(incomingTone.notes[0].frequencyHz == 784);
+    assert(incomingTone.notes[2].frequencyHz == 1319);
+    const ToneSequence &queuedTone = notificationTone(NotificationTone::MessageQueued);
+    assert(queuedTone.noteCount == 1);
+    assert(queuedTone.notes[0].durationMs == 45);
+    const ToneSequence &deliveredTone = notificationTone(NotificationTone::DirectMessageDelivered);
+    assert(deliveredTone.noteCount == 2);
+    assert(deliveredTone.notes[1].frequencyHz == 1760);
+    const ToneSequence &pulseIncoming = notificationTone(NotificationTone::IncomingMessage, RingTone::Pulse);
+    assert(pulseIncoming.noteCount == 2);
+    assert(pulseIncoming.notes[0].frequencyHz == 988);
+
+    DeviceSettings settings;
+    assert(settings.brightnessPercent == 75);
+    assert(settings.ringEnabled);
+    assert(settings.sendTone == RingTone::Retro);
+    assert(settings.receiveTone == RingTone::Retro);
+    assert(adjustDeviceSetting(settings, DeviceSetting::Brightness));
+    assert(settings.brightnessPercent == 100);
+    assert(adjustDeviceSetting(settings, DeviceSetting::Brightness));
+    assert(settings.brightnessPercent == 25);
+    assert(displayBrightness(settings.brightnessPercent) == 64);
+    assert(adjustDeviceSetting(settings, DeviceSetting::RingEnabled));
+    assert(!settings.ringEnabled);
+    assert(adjustDeviceSetting(settings, DeviceSetting::SendTone));
+    assert(settings.sendTone == RingTone::Pulse);
+    assert(adjustDeviceSetting(settings, DeviceSetting::ReceiveTone));
+    assert(settings.receiveTone == RingTone::Pulse);
+    assert(strcmp(ringToneName(RingTone::Chime), "CHIME") == 0);
+    DeviceSettings malformedSettings;
+    malformedSettings.brightnessPercent = 99;
+    malformedSettings.sendTone = static_cast<RingTone>(99);
+    const DeviceSettings repaired = normalizedDeviceSettings(malformedSettings);
+    assert(repaired.brightnessPercent == 75);
+    assert(repaired.sendTone == RingTone::Retro);
+
+    assert(isMatchingDirectMessageAck(0x1234, 0x8899, 0x7788, 0x8899, 0x7788, 0x1234, true));
+    assert(!isMatchingDirectMessageAck(0x1234, 0x8899, 0x7788, 0x8899, 0x7788, 0x1234, false));
+    assert(!isMatchingDirectMessageAck(0x1234, 0x8899, 0x7788, 0x1234, 0x7788, 0x1234, true));
+    assert(!isMatchingDirectMessageAck(0x1234, 0x8899, 0x7788, 0x8899, 0x7788, 0, true));
 
     const U184PowerCycleTiming powerCycle = u184PowerCycleTiming();
     assert(powerCycle.isolateUart);
@@ -103,6 +159,10 @@ int main()
     // Conversation is a scrollable transcript; A selects reply, B scrolls.
     assert(model.tapB() == UiAction::None);
     assert(model.messageIndex() == 1);
+    assert(!model.revealLatestIncoming(0x35362f79, MessageStore::kPrimaryTarget));
+    assert(model.messageIndex() == 1);
+    assert(model.revealLatestIncoming(0x35362f79, 0x35362f79));
+    assert(model.messageIndex() == 0);
     assert(model.tapA() == UiAction::OpenReplyComposer);
     assert(model.level() == UiLevel::ReplyComposer);
     assert(model.templateIndex() == 0);
@@ -155,9 +215,18 @@ int main()
     assert(model.level() == UiLevel::Root);
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Radio);
-    // Radio remains read-only. Locked values change only over USB.
+    // Radio profile remains read-only. B opens local display/alert settings.
     assert(model.fastScroll() == UiAction::None);
+    assert(model.tapB() == UiAction::OpenSetup);
+    assert(model.level() == UiLevel::Setup);
+    assert(model.setupIndex() == 0);
+    assert(model.tapA() == UiAction::AdjustSetupSetting);
     assert(model.tapB() == UiAction::None);
+    assert(model.setupIndex() == 1);
+    assert(model.fastScroll() == UiAction::None);
+    assert(model.setupIndex() == 2);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::Root);
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Chats);
     assert(model.holdA() == UiAction::OpenUsbBridge);
