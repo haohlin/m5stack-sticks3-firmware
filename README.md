@@ -30,20 +30,25 @@ PlatformIO has no official StickS3 board ID in espressif32 6.7.0, so this projec
 
 Boot opens portrait standalone mode. It power-cycles U184 Port C, performs Meshtastic's two-stage PhoneAPI handshake, reads the local node database and LoRa configuration, then obtains an in-memory Admin session key. It does not print or persist that key.
 
-The 135×240 vertical UI has four pages:
+The 135×240 vertical UI is a black-box messenger. Its status bar always shows unread incoming text (`U`), discovered/active remote-node count (`N`), battery percentage (`B`), and U184 connection state. Incoming text plays a short low-volume speaker chime.
 
-| Page | Display | A tap | B tap | B hold |
-| --- | --- | --- | --- | --- |
-| Inbox | Latest received text | Next page | — | — |
-| Compose | Selected quick message | Next page | Queue broadcast on primary channel | Select next message |
-| Mesh | Local database, peer names, primary channel name, and non-secret PSK fingerprint | Next page | Refresh node database | — |
-| Settings | Current LoRa state and Cardputer profile | Next page | Apply armed profile | Arm/disarm profile |
+At root level, short A cycles `Inbox → Nodes → Radio`. In every nested view, short A returns one level. Long A opens the USB developer bridge.
 
-The only profile this UI writes is `CN`, `channel_num 36`, `LongFast`: effective frequency `478.875 MHz`, matching the configured Cardputer ADV. Applying requires B hold, then a separate B tap. The write preserves the existing primary-channel name and PSK, so it cannot silently join a different mesh. U184 normally reboots after this single LoRa config write.
+| Page | Display | B tap | B hold |
+| --- | --- | --- | --- |
+| Inbox | Primary-channel history | Next primary message | Read message |
+| Nodes | Primary channel, then each known remote node | Next target | Open target |
+| Target | View messages or send canned text | Next action | Select action |
+| Canned text | Six fixed texts | Next text | Send selected text |
+| Radio | Locked compiled profile | — | — |
 
-Hold A for 1.8 seconds opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI, including full owner/channel/module configuration that cannot be safely entered with two hardware buttons. Close that client before holding A again to return to standalone mode.
+Selecting the primary channel sends a broadcast. Selecting a remote node sends a direct message and requests an acknowledgement. Message history stays in StickS3 RAM for the current boot; it is not written to U184 or storage.
 
-While standalone mode is active, its USB CDC debug console accepts only `status`, `nodes`, and `send` followed by Enter. `send` queues the fixed broadcast `U184 link check`; it cannot edit configuration or keys. This exists for direct-cable development when physical buttons are inaccessible.
+The compiled profile is `CN`, slot `0`, frequency override `478.875 MHz`, `LongFast`, RX boosted gain, hop limit `7`, primary `mesh-HZW` with default key byte `0x01`, and **19 dBm** transmit power. U184-CN470 hardware is rated for 22 dBm, but Meshtastic's CN regional profile clamps unlicensed runtime power to 19 dBm; 19 dBm is therefore the real locked on-air value. The normal UI cannot change this profile.
+
+Hold A for 1.8 seconds opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI. This is the only supported route for future developer configuration changes. Close that client before holding A again to return to standalone mode.
+
+While standalone mode is active, its USB CDC developer console accepts `status`, `nodes`, `send`, `apply-profile`, and `cycle-u184` followed by Enter. `apply-profile` writes locked compiled profile. It is a developer recovery/configuration action, not exposed in normal UI.
 
 `status` reports the U184 firmware version, hardware-model enum, LoRa region/channel/preset, primary-channel name, and an eight-hex-digit FNV fingerprint plus byte length of the primary PSK. It never prints the PSK. Two nodes must use the same primary-channel name and PSK to exchange messages; matching only `478.875 MHz` is insufficient.
 

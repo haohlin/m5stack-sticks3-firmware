@@ -3,6 +3,7 @@
 
 #include <Meshtastic.h>
 
+#include "message_store.h"
 #include "meshtastic/admin.pb.h"
 
 struct U184Node {
@@ -26,10 +27,17 @@ class U184Client {
     bool configKnown() const { return configKnown_; }
     bool requestNodes();
     bool sendText(const char *text);
-    bool applyCardputerCn36Profile();
+    bool sendTextToTarget(const char *text, uint32_t target);
+    bool applyLockedProfile();
 
     uint8_t nodeCount() const { return nodeCount_; }
     const U184Node *node(uint8_t index) const { return index < nodeCount_ ? &nodes_[index] : nullptr; }
+    uint8_t targetCount() const;
+    uint8_t activeNodeCount() const;
+    bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active) const;
+    uint8_t messageCountForTarget(uint32_t target) const { return messages_.countForTarget(target); }
+    const MessageRecord *messageForTarget(uint32_t target, uint8_t index) const { return messages_.forTarget(target, index); }
+    const MessageRecord *newestMessage() const { return messages_.newest(); }
     const char *latestText() const { return latestText_; }
     const char *latestFrom() const { return latestFrom_; }
     uint32_t latestReceivedMs() const { return latestReceivedMs_; }
@@ -39,6 +47,7 @@ class U184Client {
     const char *primaryChannelName() const { return primaryChannelName_; }
     const char *primaryPskFingerprint() const { return primaryPskFingerprint_; }
     uint8_t primaryPskLength() const { return primaryPskLength_; }
+    bool primaryChannelMatchesLockedProfile() const { return primaryChannelMatchesLockedProfile_; }
     bool metadataKnown() const { return metadataKnown_; }
     const char *firmwareVersion() const { return firmwareVersion_; }
     meshtastic_HardwareModel hardwareModel() const { return hardwareModel_; }
@@ -78,6 +87,7 @@ class U184Client {
     char primaryChannelName_[13] = "unknown";
     char primaryPskFingerprint_[9] = "--------";
     uint8_t primaryPskLength_ = 0;
+    bool primaryChannelMatchesLockedProfile_ = false;
     bool metadataKnown_ = false;
     char firmwareVersion_[18] = "unknown";
     meshtastic_HardwareModel hardwareModel_ = _meshtastic_HardwareModel_MIN;
@@ -85,6 +95,7 @@ class U184Client {
     int8_t lastQueueResult_ = -1;
     uint8_t queueFree_ = 0;
     uint8_t queueMax_ = 0;
+    MessageStore messages_;
     meshtastic_AdminMessage_session_passkey_t sessionPasskey_ = {};
     char latestText_[161] = "No messages yet";
     char latestFrom_[12] = "mesh";

@@ -3,6 +3,8 @@
 #include "u184_client.h"
 
 #include "channel_diagnostics.h"
+#include "radio_profile.h"
+#include "target_route.h"
 
 #include <algorithm>
 #include <string.h>
@@ -27,6 +29,7 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     snprintf(primaryChannelName_, sizeof(primaryChannelName_), "%s", "unknown");
     snprintf(primaryPskFingerprint_, sizeof(primaryPskFingerprint_), "%s", "--------");
     primaryPskLength_ = 0;
+    primaryChannelMatchesLockedProfile_ = false;
     metadataKnown_ = false;
     snprintf(firmwareVersion_, sizeof(firmwareVersion_), "%s", "unknown");
     hardwareModel_ = _meshtastic_HardwareModel_MIN;
@@ -119,6 +122,11 @@ bool U184Client::requestNodes()
 
 bool U184Client::sendText(const char *text)
 {
+    return sendTextToTarget(text, MessageStore::kPrimaryTarget);
+}
+
+bool U184Client::sendTextToTarget(const char *text, uint32_t target)
+{
     if (!ready() || text == nullptr || text[0] == '\0') {
         setStatus("not ready");
         return false;
@@ -126,9 +134,9 @@ bool U184Client::sendText(const char *text)
 
     meshtastic_MeshPacket packet = meshtastic_MeshPacket_init_default;
     packet.id = esp_random();
-    packet.to = BROADCAST_ADDR;
+    packet.to = meshDestinationForTarget(target);
     packet.channel = 0;
-    packet.want_ack = true;
+    packet.want_ack = targetWantsAcknowledgement(target);
     packet.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
     packet.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
     const size_t length = std::min(strlen(text), sizeof(packet.decoded.payload.bytes));
@@ -139,29 +147,107 @@ bool U184Client::sendText(const char *text)
     toRadio.which_payload_variant = meshtastic_ToRadio_packet_tag;
     toRadio.packet = packet;
     const bool sent = sendToRadio(toRadio);
+    if (sent) {
+        messages_.addOutgoing(target, text, millis());
+    }
     setStatus(sent ? "message queued" : "send failed");
     return sent;
 }
 
-bool U184Client::applyCardputerCn36Profile()
+uint8_t U184Client::targetCount() const
+{
+    uint8_t count = 1; // primary channel
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (!nodes_[i].isMine) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+uint8_t U184Client::activeNodeCount() const
+{
+    uint8_t count = 0;
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        const U184Node &node = nodes_[i];
+        if (!node.isMine && (node.lastHeard != 0 || node.snr != 0.0f)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active) const
+{
+    if (name == nullptr || nameSize == 0) {
+        return false;
+    }
+    if (index == 0) {
+        target = MessageStore::kPrimaryTarget;
+        snprintf(name, nameSize, "%s", channelKnown_ ? primaryChannelName_ : "primary");
+        active = ready();
+        return true;
+    }
+
+    uint8_t remoteIndex = 1;
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        const U184Node &node = nodes_[i];
+        if (node.isMine) {
+            continue;
+        }
+        if (remoteIndex == index) {
+            target = node.nodeNum;
+            snprintf(name, nameSize, "%s", node.longName[0] == '\0' ? "Unknown" : node.longName);
+            active = node.lastHeard != 0 || node.snr != 0.0f;
+            return true;
+        }
+        ++remoteIndex;
+    }
+    return false;
+}
+
+bool U184Client::applyLockedProfile()
 {
     if (!ready() || !configKnown_ || sessionPasskey_.size != sizeof(sessionPasskey_.bytes)) {
         setStatus("admin session unavailable");
         return false;
     }
 
-    meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_default;
-    admin.which_payload_variant = meshtastic_AdminMessage_set_config_tag;
-    admin.set_config.which_payload_variant = meshtastic_Config_lora_tag;
-    admin.set_config.payload_variant.lora = lora_;
-    admin.set_config.payload_variant.lora.region = meshtastic_Config_LoRaConfig_RegionCode_CN;
-    admin.set_config.payload_variant.lora.channel_num = 36;
-    admin.set_config.payload_variant.lora.use_preset = true;
-    admin.set_config.payload_variant.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST;
-    admin.session_passkey = sessionPasskey_;
+    const CardputerRadioProfile profile = cardputerRadioProfile();
 
-    const bool sent = sendAdmin(admin);
-    setStatus(sent ? "profile sent; rebooting" : "profile send failed");
+    meshtastic_AdminMessage channelAdmin = meshtastic_AdminMessage_init_default;
+    channelAdmin.which_payload_variant = meshtastic_AdminMessage_set_channel_tag;
+    channelAdmin.set_channel.index = 0;
+    channelAdmin.set_channel.has_settings = true;
+    channelAdmin.set_channel.role = meshtastic_Channel_Role_PRIMARY;
+    snprintf(channelAdmin.set_channel.settings.name, sizeof(channelAdmin.set_channel.settings.name), "%s",
+             profile.primaryChannelName);
+    channelAdmin.set_channel.settings.psk.size = 1;
+    channelAdmin.set_channel.settings.psk.bytes[0] = profile.primaryChannelPsk;
+    channelAdmin.set_channel.settings.uplink_enabled = true;
+    channelAdmin.set_channel.settings.downlink_enabled = true;
+    channelAdmin.session_passkey = sessionPasskey_;
+    if (!sendAdmin(channelAdmin)) {
+        setStatus("channel sync failed");
+        return false;
+    }
+
+    meshtastic_AdminMessage configAdmin = meshtastic_AdminMessage_init_default;
+    configAdmin.which_payload_variant = meshtastic_AdminMessage_set_config_tag;
+    configAdmin.set_config.which_payload_variant = meshtastic_Config_lora_tag;
+    configAdmin.set_config.payload_variant.lora = lora_;
+    configAdmin.set_config.payload_variant.lora.region = meshtastic_Config_LoRaConfig_RegionCode_CN;
+    configAdmin.set_config.payload_variant.lora.channel_num = profile.channelNum;
+    configAdmin.set_config.payload_variant.lora.override_frequency = profile.frequencyOverrideMHz;
+    configAdmin.set_config.payload_variant.lora.tx_power = profile.transmitPowerDbm;
+    configAdmin.set_config.payload_variant.lora.sx126x_rx_boosted_gain = profile.rxBoostedGain;
+    configAdmin.set_config.payload_variant.lora.hop_limit = profile.hopLimit;
+    configAdmin.set_config.payload_variant.lora.use_preset = true;
+    configAdmin.set_config.payload_variant.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST;
+    configAdmin.session_passkey = sessionPasskey_;
+
+    const bool sent = sendAdmin(configAdmin);
+    setStatus(sent ? "locked profile applied" : "profile sync failed");
     if (sent) {
         handshake_ = Handshake::Config;
         handshakeDeadlineMs_ = millis() + 1200;
@@ -261,6 +347,8 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
             describeChannel(channel.settings.name, channel.settings.psk.bytes, channel.settings.psk.size, primaryChannelName_,
                             sizeof(primaryChannelName_), primaryPskFingerprint_, sizeof(primaryPskFingerprint_));
             primaryPskLength_ = channel.settings.psk.size;
+            primaryChannelMatchesLockedProfile_ =
+                lockedPrimaryChannelMatches(channel.settings.name, channel.settings.psk.bytes, channel.settings.psk.size);
             channelKnown_ = true;
         }
         break;
@@ -319,6 +407,8 @@ void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet
         memcpy(latestText_, packet.decoded.payload.bytes, length);
         latestText_[length] = '\0';
         snprintf(latestFrom_, sizeof(latestFrom_), "!%08lx", static_cast<unsigned long>(packet.from));
+        const uint32_t target = messageTargetForIncoming(packet.to, packet.from);
+        messages_.addIncoming(packet.from, target, latestText_, now);
         latestReceivedMs_ = now;
         setStatus("message received");
     } else if (packet.decoded.portnum == meshtastic_PortNum_ADMIN_APP) {

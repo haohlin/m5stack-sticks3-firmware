@@ -1,10 +1,66 @@
 #include "ui_model.h"
 #include "channel_diagnostics.h"
+#include "debug_command.h"
+#include "message_store.h"
+#include "radio_profile.h"
+#include "target_route.h"
+#include "u184_power_cycle.h"
 
 #include <assert.h>
 
 int main()
 {
+    assert(meshDestinationForTarget(MessageStore::kPrimaryTarget) == kMeshBroadcastNode);
+    assert(!targetWantsAcknowledgement(MessageStore::kPrimaryTarget));
+    assert(meshDestinationForTarget(0x35362f79) == 0x35362f79);
+    assert(targetWantsAcknowledgement(0x35362f79));
+    assert(messageTargetForIncoming(kMeshBroadcastNode, 0x35362f79) == MessageStore::kPrimaryTarget);
+    assert(messageTargetForIncoming(0x12345678, 0x35362f79) == 0x35362f79);
+
+    MessageStore messages;
+    messages.addIncoming(0x75ee0e64, MessageStore::kPrimaryTarget, "channel hello", 10);
+    messages.addOutgoing(MessageStore::kPrimaryTarget, "channel reply", 20);
+    messages.addIncoming(0x35362f79, 0x35362f79, "direct hello", 30);
+    assert(messages.count() == 3);
+    assert(messages.countForTarget(MessageStore::kPrimaryTarget) == 2);
+    assert(messages.countForTarget(0x35362f79) == 1);
+    const MessageRecord *channelLatest = messages.forTarget(MessageStore::kPrimaryTarget, 0);
+    assert(channelLatest != nullptr);
+    assert(strcmp(channelLatest->text, "channel reply") == 0);
+    assert(channelLatest->outgoing);
+    const MessageRecord *directLatest = messages.forTarget(0x35362f79, 0);
+    assert(directLatest != nullptr);
+    assert(strcmp(directLatest->text, "direct hello") == 0);
+    assert(!directLatest->outgoing);
+
+    const CardputerRadioProfile profile = cardputerRadioProfile();
+    assert(profile.region == 4);
+    assert(profile.channelNum == 0);
+    assert(profile.frequencyOverrideMHz == 478.875f);
+    assert(kU184HardwareMaxTransmitPowerDbm == 22);
+    assert(profile.transmitPowerDbm == 19);
+    assert(profile.rxBoostedGain);
+    assert(profile.hopLimit == 7);
+    assert(profile.primaryChannelName[0] == 'm');
+    assert(profile.primaryChannelPsk == 1);
+    const uint8_t defaultPsk[] = {1};
+    const uint8_t wrongPsk[] = {2};
+    assert(lockedPrimaryChannelMatches("mesh-HZW", defaultPsk, sizeof(defaultPsk)));
+    assert(!lockedPrimaryChannelMatches("mesh-hzw", defaultPsk, sizeof(defaultPsk)));
+    assert(!lockedPrimaryChannelMatches("mesh-HZW", wrongPsk, sizeof(wrongPsk)));
+
+    assert(parseDebugCommand("status") == DebugCommand::Status);
+    assert(parseDebugCommand("nodes") == DebugCommand::Nodes);
+    assert(parseDebugCommand("send") == DebugCommand::Send);
+    assert(parseDebugCommand("apply-profile") == DebugCommand::ApplyLockedProfile);
+    assert(parseDebugCommand("cycle-u184") == DebugCommand::CycleU184);
+    assert(parseDebugCommand("unknown") == DebugCommand::Unknown);
+
+    const U184PowerCycleTiming powerCycle = u184PowerCycleTiming();
+    assert(powerCycle.isolateUart);
+    assert(powerCycle.powerOffMs >= 1000);
+    assert(powerCycle.powerOnMs >= 2000);
+
     const uint8_t testPsk[] = {'h', 'e', 'l', 'l', 'o'};
     char channelName[13] = {};
     char fingerprint[9] = {};
@@ -17,25 +73,59 @@ int main()
     assert(strcmp(channelName, "default") == 0);
 
     UiModel model;
+    model.setTargetCount(4); // primary channel plus three remote nodes
+    model.setMessageCount(3);
 
     assert(model.page() == UiPage::Inbox);
+    assert(model.level() == UiLevel::Root);
     assert(model.tapA() == UiAction::None);
-    assert(model.page() == UiPage::Compose);
-    assert(model.holdB() == UiAction::None);
-    assert(model.templateIndex() == 1);
-    assert(model.tapB() == UiAction::SendTemplate);
+    assert(model.page() == UiPage::Targets);
+    assert(model.targetIndex() == 0); // primary channel is always first
 
-    assert(model.tapA() == UiAction::None);
-    assert(model.page() == UiPage::Mesh);
-    assert(model.tapB() == UiAction::RequestNodes);
-
-    assert(model.tapA() == UiAction::None);
-    assert(model.page() == UiPage::Settings);
     assert(model.tapB() == UiAction::None);
-    assert(model.holdB() == UiAction::ArmCardputerProfile);
-    assert(model.profileArmed());
-    assert(model.tapB() == UiAction::ApplyCardputerProfile);
-    assert(!model.profileArmed());
+    assert(model.targetIndex() == 1);
+    assert(model.holdB() == UiAction::OpenTarget);
+    assert(model.level() == UiLevel::TargetActions);
+    assert(model.targetAction() == TargetAction::ViewMessages);
 
+    assert(model.tapB() == UiAction::None);
+    assert(model.targetAction() == TargetAction::SendMessage);
+    assert(model.holdB() == UiAction::OpenCannedMessages);
+    assert(model.level() == UiLevel::CannedMessages);
+    assert(model.templateIndex() == 0);
+    assert(model.tapB() == UiAction::None);
+    assert(model.templateIndex() == 1);
+    assert(model.holdB() == UiAction::SendSelectedTemplate);
+
+    assert(model.tapA() == UiAction::None);
+    assert(model.level() == UiLevel::TargetActions);
+    assert(model.targetAction() == TargetAction::SendMessage);
+    assert(model.tapA() == UiAction::None);
+    assert(model.level() == UiLevel::Root);
+    assert(model.page() == UiPage::Targets);
+
+    assert(model.holdB() == UiAction::OpenTarget);
+    assert(model.holdB() == UiAction::OpenConversation);
+    assert(model.level() == UiLevel::Conversation);
+    assert(model.messageIndex() == 0);
+    assert(model.tapB() == UiAction::None);
+    assert(model.messageIndex() == 1);
+    assert(model.holdB() == UiAction::OpenMessage);
+    assert(model.level() == UiLevel::MessageDetail);
+    assert(model.tapA() == UiAction::None);
+    assert(model.level() == UiLevel::Conversation);
+
+    assert(model.tapA() == UiAction::None);
+    assert(model.level() == UiLevel::TargetActions);
+    assert(model.tapA() == UiAction::None);
+    assert(model.level() == UiLevel::Root);
+    assert(model.tapA() == UiAction::None);
+    assert(model.page() == UiPage::Radio);
+    // Radio is read-only in normal use. Locked values can only change over USB.
+    assert(model.holdB() == UiAction::None);
+    assert(model.tapB() == UiAction::None);
+
+    assert(model.tapA() == UiAction::None);
+    assert(model.page() == UiPage::Inbox);
     assert(model.holdA() == UiAction::OpenUsbBridge);
 }

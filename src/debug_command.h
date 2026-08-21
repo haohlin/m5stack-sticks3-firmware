@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <string.h>
+
+enum class DebugCommand : uint8_t { Status, Nodes, Send, ApplyLockedProfile, CycleU184, Unknown };
+
+inline DebugCommand parseDebugCommand(const char *command)
+{
+    if (command == nullptr) {
+        return DebugCommand::Unknown;
+    }
+    if (strcmp(command, "status") == 0) {
+        return DebugCommand::Status;
+    }
+    if (strcmp(command, "nodes") == 0) {
+        return DebugCommand::Nodes;
+    }
+    if (strcmp(command, "send") == 0) {
+        return DebugCommand::Send;
+    }
+    if (strcmp(command, "apply-profile") == 0) {
+        return DebugCommand::ApplyLockedProfile;
+    }
+    if (strcmp(command, "cycle-u184") == 0) {
+        return DebugCommand::CycleU184;
+    }
+    return DebugCommand::Unknown;
+}
