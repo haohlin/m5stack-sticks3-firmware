@@ -13,16 +13,20 @@ namespace {
 constexpr int8_t kU184RxPin = 10;
 constexpr int8_t kU184TxPin = 9;
 constexpr uint32_t kU184Baud = 115200;
-constexpr uint32_t kHoldMs = 2000;
+constexpr uint32_t kHoldMs = 1000;
+constexpr uint32_t kFastScrollRepeatMs = 120;
+constexpr uint32_t kNodeRefreshIntervalMs = 30000;
 constexpr uint32_t kRecoveryModeHoldMs = 3000;
 constexpr uint32_t kRecoveryBootHoldMs = 4000;
 constexpr size_t kBridgeBurst = 192;
 constexpr uint8_t kChatRows = 4;
 constexpr uint8_t kTranscriptRows = 3;
+constexpr uint8_t kTemplateRows = 6;
 constexpr uint16_t kFocusedRowColor = 0x0018;
 
 constexpr const char *kTemplates[] = {
-    "OK", "Received", "On my way", "Need help", "Please reply", "Range test",
+    "OK",          "Received",    "On my way", "Need help",   "Please reply", "Range test",
+    "Copy that",   "Stand by",    "ETA 5 min", "All clear",   "Call me",
 };
 
 enum class Mode : uint8_t { Ui, Bridge, Recovery };
@@ -38,6 +42,8 @@ bool recoveryBootHoldFired = false;
 char previousStatus[34] = "";
 uint32_t lastDebugReportMs = 0;
 uint32_t lastStatusBarRefreshMs = 0;
+uint32_t lastNodeRefreshMs = 0;
+uint32_t lastBScrollMs = 0;
 uint32_t lastIncomingAlertMs = 0;
 uint8_t unreadMessages = 0;
 char debugCommand[20] = {};
@@ -116,6 +122,7 @@ bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)
 void syncUiModel()
 {
     uiModel.setTargetCount(u184.targetCount());
+    uiModel.setNodeCount(u184.nodeCount());
     uint32_t target = MessageStore::kPrimaryTarget;
     char name[37] = {};
     bool active = false;
@@ -143,16 +150,36 @@ void drawBell(int16_t x, int16_t y, bool hasUnread)
     M5.Display.fillCircle(x + 6, y + 14, 1, color);
 }
 
+void drawBattery(int16_t x, int16_t y, int32_t percentage)
+{
+    const int32_t clamped = percentage < 0 ? 0 : (percentage > 100 ? 100 : percentage);
+    const uint16_t color = clamped <= 15 ? TFT_RED : (clamped <= 35 ? TFT_YELLOW : TFT_GREEN);
+    M5.Display.drawRoundRect(x, y, 18, 10, 2, TFT_WHITE);
+    M5.Display.fillRect(x + 18, y + 3, 2, 4, TFT_WHITE);
+    const int16_t fillWidth = static_cast<int16_t>((14 * clamped + 99) / 100);
+    if (fillWidth > 0) {
+        M5.Display.fillRoundRect(x + 2, y + 2, fillWidth, 6, 1, color);
+    }
+}
+
+void drawNodeIcon(int16_t x, int16_t y)
+{
+    M5.Display.fillCircle(x + 4, y + 4, 3, TFT_WHITE);
+    M5.Display.fillCircle(x + 11, y + 4, 3, TFT_WHITE);
+    M5.Display.fillRoundRect(x + 1, y + 8, 13, 5, 2, TFT_WHITE);
+}
+
 void drawStatusBar()
 {
     M5.Display.fillRect(0, 0, M5.Display.width(), 20, TFT_DARKCYAN);
     drawBell(2, 1, unreadMessages != 0);
+    drawNodeIcon(17, 2);
     const int32_t battery = M5.Power.getBatteryLevel();
-    char value[26] = {};
-    snprintf(value, sizeof(value), "%02u N%u/%u U:%s B:%d%%", static_cast<unsigned>(unreadMessages),
-             static_cast<unsigned>(u184.targetCount() - 1), static_cast<unsigned>(u184.activeNodeCount()), linkState(),
-             static_cast<int>(battery < 0 ? 0 : battery));
-    text(15, 5, value, TFT_WHITE, 1);
+    char value[16] = {};
+    snprintf(value, sizeof(value), "%u/%u %s", static_cast<unsigned>(u184.activeNodeCount(millis())),
+             static_cast<unsigned>(u184.targetCount() - 1), linkState());
+    text(33, 5, value, TFT_WHITE, 1);
+    drawBattery(M5.Display.width() - 22, 5, battery);
     line(20, TFT_CYAN);
 }
 
@@ -213,7 +240,7 @@ void drawChatList()
                  u184.messageCountForTarget(target) == 1 ? "" : "s");
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
     }
-    drawFooter("A OPEN  B SCROLL", "A hold BACK / B hold REPLY");
+    drawFooter("A OPEN  B SCROLL", "A hold BACK / B hold FAST");
 }
 
 void drawRootChats()
@@ -231,8 +258,8 @@ void drawRootChats()
         wrappedText(6, 94, latest->text, TFT_WHITE, 1, 3);
     }
     char summary[29] = {};
-    snprintf(summary, sizeof(summary), "%u chats  %u active", static_cast<unsigned>(u184.targetCount()),
-             static_cast<unsigned>(u184.activeNodeCount()));
+    snprintf(summary, sizeof(summary), "%u chats  %u active <1h", static_cast<unsigned>(u184.targetCount()),
+             static_cast<unsigned>(u184.activeNodeCount(millis())));
     text(6, 157, summary, TFT_LIGHTGREY, 1);
     text(6, 176, "B opens scrollable chat list", TFT_DARKGREY, 1);
     drawFooter("A TAB", "B OPEN CHATS / A hold USB");
@@ -242,17 +269,191 @@ void drawRootMesh()
 {
     text(4, 29, "MESH", TFT_CYAN, 2);
     line(52);
-    text(6, 66, u184.ready() ? "U184 CONNECTED" : "U184 CONNECTING", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
-    char nodes[30] = {};
-    snprintf(nodes, sizeof(nodes), "Nodes %u  Active %u", static_cast<unsigned>(u184.targetCount() - 1),
-             static_cast<unsigned>(u184.activeNodeCount()));
-    text(6, 83, nodes, TFT_WHITE, 1);
-    char version[31] = {};
-    snprintf(version, sizeof(version), "FW %s / HW %u", u184.firmwareVersion(), static_cast<unsigned>(u184.hardwareModel()));
-    clippedText(6, 101, version, TFT_LIGHTGREY, 1, 20);
-    text(6, 126, "B refreshes node list", TFT_DARKGREY, 1);
-    text(6, 143, "Chats tab shows all nodes", TFT_DARKGREY, 1);
-    drawFooter("A TAB", "B REFRESH NODES");
+    text(6, 57, u184.ready() ? "NODES  B opens full list" : "U184 CONNECTING", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
+    const uint8_t previewCount = u184.nodeCount() > 4 ? 4 : u184.nodeCount();
+    for (uint8_t i = 0; i < previewCount; ++i) {
+        const U184Node *node = u184.node(i);
+        if (node == nullptr) {
+            continue;
+        }
+        const bool active = u184.nodeActive(i, millis());
+        char row[31] = {};
+        snprintf(row, sizeof(row), "%c %s%s", node->isMine ? '@' : '*', node->longName,
+                 active ? "" : " (old)");
+        clippedText(7, 73 + i * 26, row, active || node->isMine ? TFT_WHITE : TFT_DARKGREY, 1, 20);
+        if (i + 1 < previewCount) {
+            line(88 + i * 26, TFT_DARKGREY);
+        }
+    }
+    if (previewCount == 0) {
+        text(7, 84, "Waiting for NodeDB", TFT_DARKGREY, 1);
+    }
+    drawFooter("A TAB", "B NODE LIST");
+}
+
+const char *roleName(meshtastic_Config_DeviceConfig_Role role)
+{
+    switch (role) {
+    case meshtastic_Config_DeviceConfig_Role_CLIENT:
+        return "Client";
+    case meshtastic_Config_DeviceConfig_Role_CLIENT_MUTE:
+        return "Client mute";
+    case meshtastic_Config_DeviceConfig_Role_ROUTER:
+        return "Router";
+    case meshtastic_Config_DeviceConfig_Role_ROUTER_CLIENT:
+        return "Router client";
+    case meshtastic_Config_DeviceConfig_Role_REPEATER:
+        return "Repeater";
+    case meshtastic_Config_DeviceConfig_Role_TRACKER:
+        return "Tracker";
+    case meshtastic_Config_DeviceConfig_Role_SENSOR:
+        return "Sensor";
+    case meshtastic_Config_DeviceConfig_Role_TAK:
+        return "TAK";
+    case meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN:
+        return "Hidden client";
+    case meshtastic_Config_DeviceConfig_Role_LOST_AND_FOUND:
+        return "Lost and found";
+    case meshtastic_Config_DeviceConfig_Role_TAK_TRACKER:
+        return "TAK tracker";
+    case meshtastic_Config_DeviceConfig_Role_ROUTER_LATE:
+        return "Router late";
+    default:
+        return "Unknown role";
+    }
+}
+
+void hardwareName(meshtastic_HardwareModel hardware, char *output, size_t outputSize)
+{
+    const char *name = nullptr;
+    switch (hardware) {
+    case meshtastic_HardwareModel_RAK3172:
+        name = "RAK3172";
+        break;
+    case meshtastic_HardwareModel_M5STACK:
+        name = "M5Stack";
+        break;
+    case meshtastic_HardwareModel_M5STACK_CORES3:
+        name = "M5 CoreS3";
+        break;
+    default:
+        break;
+    }
+    if (name == nullptr) {
+        snprintf(output, outputSize, "HW #%u", static_cast<unsigned>(hardware));
+    } else {
+        snprintf(output, outputSize, "%s", name);
+    }
+}
+
+void drawNodeList()
+{
+    const uint8_t count = u184.nodeCount();
+    const uint8_t selected = uiModel.nodeIndex();
+    uint8_t first = selected >= kChatRows ? selected - kChatRows + 1 : 0;
+    const uint8_t maxFirst = count > kChatRows ? count - kChatRows : 0;
+    if (first > maxFirst) {
+        first = maxFirst;
+    }
+
+    char title[22] = {};
+    snprintf(title, sizeof(title), "N:%u  A:%u (<1h)", static_cast<unsigned>(count),
+             static_cast<unsigned>(u184.activeNodeCount(millis())));
+    text(4, 28, title, TFT_CYAN, 1);
+    text(4, 40, "ACTIVE = heard within 1h", TFT_DARKGREY, 1);
+    line(51);
+
+    if (count == 0) {
+        text(7, 72, "No nodes received yet", TFT_YELLOW, 1);
+    }
+    for (uint8_t row = 0; row < kChatRows && first + row < count; ++row) {
+        const uint8_t index = first + row;
+        const U184Node *node = u184.node(index);
+        if (node == nullptr) {
+            continue;
+        }
+        const int16_t y = 57 + row * 39;
+        const bool focused = index == selected;
+        const bool active = u184.nodeActive(index, millis());
+        if (focused) {
+            M5.Display.fillRoundRect(2, y - 3, M5.Display.width() - 4, 36, 3, kFocusedRowColor);
+        }
+        char titleLine[30] = {};
+        snprintf(titleLine, sizeof(titleLine), "%c %s", node->isMine ? '@' : '*', node->longName);
+        clippedText(6, y, titleLine, focused ? TFT_WHITE : (active || node->isMine ? TFT_LIGHTGREY : TFT_DARKGREY), 1, 20);
+        char hardware[18] = {};
+        hardwareName(node->hardwareModel, hardware, sizeof(hardware));
+        char detail[31] = {};
+        snprintf(detail, sizeof(detail), "%s  %s", hardware, roleName(node->role));
+        clippedText(6, y + 12, detail, focused ? TFT_CYAN : TFT_DARKGREY, 1, 20);
+        char state[28] = {};
+        if (node->isMine) {
+            snprintf(state, sizeof(state), "THIS U184");
+        } else if (active) {
+            snprintf(state, sizeof(state), "ACTIVE  SNR %.1f", static_cast<double>(node->snr));
+        } else {
+            snprintf(state, sizeof(state), "CACHED / >1h");
+        }
+        text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
+    }
+    drawFooter("A INFO  B SCROLL", "A hold BACK / B hold FAST");
+}
+
+void drawNodeDetails()
+{
+    const U184Node *node = u184.node(uiModel.nodeIndex());
+    if (node == nullptr) {
+        text(4, 29, "NODE INFO", TFT_CYAN, 2);
+        text(6, 67, "No selected node", TFT_YELLOW, 1);
+        drawFooter("A TAB", "A hold BACK");
+        return;
+    }
+
+    char hardware[20] = {};
+    hardwareName(node->hardwareModel, hardware, sizeof(hardware));
+    text(4, 28, "NODE INFO", TFT_CYAN, 1);
+    clippedText(4, 40, node->longName, TFT_WHITE, 1, 20);
+    line(51);
+    char identity[28] = {};
+    snprintf(identity, sizeof(identity), "!%08lx  %s", static_cast<unsigned long>(node->nodeNum), node->isMine ? "THIS U184" : "REMOTE");
+    text(5, 58, identity, TFT_LIGHTGREY, 1);
+    char type[31] = {};
+    snprintf(type, sizeof(type), "%s / %s", hardware, roleName(node->role));
+    clippedText(5, 72, type, TFT_WHITE, 1, 20);
+    char link[31] = {};
+    snprintf(link, sizeof(link), "%s  SNR %.1f  %s", node->viaMqtt ? "MQTT" : "LoRa", static_cast<double>(node->snr),
+             node->hasHopsAway ? "hops known" : "hops unknown");
+    clippedText(5, 86, link, TFT_LIGHTGREY, 1, 20);
+    if (node->hasHopsAway) {
+        char hops[22] = {};
+        snprintf(hops, sizeof(hops), "Hops: %u", static_cast<unsigned>(node->hopsAway));
+        text(5, 100, hops, TFT_LIGHTGREY, 1);
+    }
+    text(5, 114, u184.nodeActive(uiModel.nodeIndex(), millis()) ? "Active: heard within 1 hour" : "Active: not heard in 1 hour",
+         u184.nodeActive(uiModel.nodeIndex(), millis()) ? TFT_GREEN : TFT_DARKGREY, 1);
+    if (node->hasPosition) {
+        char position[31] = {};
+        snprintf(position, sizeof(position), "Pos %.4f, %.4f", static_cast<double>(node->latitudeI) / 10000000.0,
+                 static_cast<double>(node->longitudeI) / 10000000.0);
+        clippedText(5, 128, position, TFT_WHITE, 1, 21);
+    } else {
+        text(5, 128, "Position: unavailable", TFT_DARKGREY, 1);
+    }
+    const float distanceKm = u184.distanceToMineKm(node->nodeNum);
+    if (distanceKm >= 0.0f) {
+        char distance[26] = {};
+        snprintf(distance, sizeof(distance), "Distance: %.1f km", static_cast<double>(distanceKm));
+        text(5, 142, distance, TFT_WHITE, 1);
+    } else {
+        text(5, 142, "Distance: no local fix", TFT_DARKGREY, 1);
+    }
+    if (node->hasDeviceMetrics) {
+        char power[25] = {};
+        snprintf(power, sizeof(power), "Node power: %u%% %.2fV", static_cast<unsigned>(node->batteryLevel),
+                 static_cast<double>(node->voltage));
+        text(5, 156, power, TFT_LIGHTGREY, 1);
+    }
+    drawFooter(node->isMine ? "A PRIMARY CHAT" : "A OPEN CHAT", "A hold BACK");
 }
 
 void drawMessageBubble(int16_t y, const MessageRecord &message)
@@ -280,7 +481,7 @@ void drawConversation()
     line(51);
     if (count == 0) {
         text(8, 72, "No messages yet.", TFT_YELLOW, 1);
-        text(8, 87, "Hold B to reply.", TFT_WHITE, 1);
+        text(8, 87, "Press A to reply.", TFT_WHITE, 1);
     } else {
         for (uint8_t row = 0; row < kTranscriptRows; ++row) {
             const uint8_t index = static_cast<uint8_t>((uiModel.messageIndex() + row) % count);
@@ -290,7 +491,7 @@ void drawConversation()
             }
         }
     }
-    drawFooter("A REPLY  B SCROLL", "A hold BACK / B hold REPLY");
+    drawFooter("A REPLY  B SCROLL", "A hold BACK / B hold FAST");
 }
 
 void drawReplyComposer()
@@ -304,8 +505,15 @@ void drawReplyComposer()
     clippedText(4, 28, title, TFT_CYAN, 1, 20);
     text(4, 40, "SELECT CANNED TEXT", TFT_DARKGREY, 1);
     line(51);
-    for (uint8_t i = 0; i < sizeof(kTemplates) / sizeof(kTemplates[0]); ++i) {
-        const int16_t y = 57 + i * 23;
+    const uint8_t templateCount = sizeof(kTemplates) / sizeof(kTemplates[0]);
+    uint8_t first = uiModel.templateIndex() >= kTemplateRows ? uiModel.templateIndex() - kTemplateRows + 1 : 0;
+    const uint8_t maxFirst = templateCount > kTemplateRows ? templateCount - kTemplateRows : 0;
+    if (first > maxFirst) {
+        first = maxFirst;
+    }
+    for (uint8_t rowIndex = 0; rowIndex < kTemplateRows && first + rowIndex < templateCount; ++rowIndex) {
+        const uint8_t i = first + rowIndex;
+        const int16_t y = 57 + rowIndex * 23;
         const bool selected = i == uiModel.templateIndex();
         if (selected) {
             M5.Display.fillRoundRect(3, y - 2, M5.Display.width() - 6, 18, 3, kFocusedRowColor);
@@ -314,7 +522,7 @@ void drawReplyComposer()
         snprintf(row, sizeof(row), "%c %s", selected ? '>' : ' ', kTemplates[i]);
         text(7, y, row, selected ? TFT_GREEN : TFT_WHITE, 1);
     }
-    drawFooter("A SEND  B NEXT", "A hold BACK / B hold SEND");
+    drawFooter("A SEND  B NEXT", "A hold BACK / B hold FAST");
 }
 
 void drawRadio()
@@ -370,6 +578,10 @@ void drawUi()
         drawConversation();
     } else if (uiModel.level() == UiLevel::ReplyComposer) {
         drawReplyComposer();
+    } else if (uiModel.level() == UiLevel::NodeList) {
+        drawNodeList();
+    } else if (uiModel.level() == UiLevel::NodeDetails) {
+        drawNodeDetails();
     } else {
         switch (uiModel.page()) {
         case UiPage::Chats:
@@ -430,10 +642,20 @@ void execute(UiAction action)
 {
     switch (action) {
     case UiAction::OpenChatList:
+    case UiAction::OpenNodeList:
+    case UiAction::OpenNodeDetails:
         break;
-    case UiAction::OpenConversation:
+    case UiAction::OpenConversation: {
+        // Mesh node detail opens a direct conversation for selected remote;
+        // own-node detail intentionally maps to primary channel instead.
+        if (uiModel.page() == UiPage::Mesh) {
+            const U184Node *node = u184.node(uiModel.nodeIndex());
+            uiModel.setTargetIndex(node != nullptr && !node->isMine ? u184.targetIndexForNode(node->nodeNum) : 0);
+            syncUiModel();
+        }
         unreadMessages = 0;
         break;
+    }
     case UiAction::SendSelectedTemplate: {
         uint32_t target = MessageStore::kPrimaryTarget;
         char name[37] = {};
@@ -505,12 +727,15 @@ void handleButtons()
     }
 
     const bool bHoldWasFired = bHoldFired;
-    if (bActive && !bHoldFired && M5.BtnB.pressedFor(kHoldMs)) {
+    const uint32_t now = millis();
+    if (bActive && M5.BtnB.pressedFor(kHoldMs) && (!bHoldFired || static_cast<uint32_t>(now - lastBScrollMs) >= kFastScrollRepeatMs)) {
         bHoldFired = true;
-        execute(uiModel.holdB());
+        lastBScrollMs = now;
+        execute(uiModel.fastScroll());
     }
     if (!bActive) {
         bHoldFired = false;
+        lastBScrollMs = 0;
     }
 
     if (M5.BtnA.wasClicked() && !aHoldFired) {
@@ -640,6 +865,15 @@ void loop()
             displayDirty = true;
         }
         syncUiModel();
+        if (u184.refreshingNodes()) {
+            // Start next periodic refresh 30 seconds after this snapshot has
+            // finished, not from its initial request time.
+            lastNodeRefreshMs = now;
+        } else if (u184.ready() && static_cast<uint32_t>(now - lastNodeRefreshMs) >= kNodeRefreshIntervalMs) {
+            if (u184.requestNodes()) {
+                displayDirty = true;
+            }
+        }
         pollDebugCommand();
         reportDebugStatus(now);
         if (static_cast<uint32_t>(now - lastStatusBarRefreshMs) >= 15000) {

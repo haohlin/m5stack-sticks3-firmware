@@ -7,7 +7,9 @@
 #include "target_route.h"
 
 #include <algorithm>
+#include <math.h>
 #include <string.h>
+#include <time.h>
 
 namespace {
 
@@ -16,6 +18,8 @@ constexpr uint8_t kMagic1 = 0xc3;
 constexpr size_t kFrameHeaderSize = 4;
 constexpr size_t kMaxPhonePayload = 512;
 constexpr uint32_t kHandshakeSettleMs = 120;
+constexpr float kRadiansPerDegree = 0.01745329251994329577f;
+constexpr float kEarthRadiusKm = 6371.0f;
 
 } // namespace
 
@@ -24,6 +28,10 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     Serial1.begin(baud, SERIAL_8N1, rxPin, txPin);
     frameSize_ = 0;
     nodeCount_ = 0;
+    stagedNodeCount_ = 0;
+    nodeRefreshInProgress_ = false;
+    initialNodeRefreshPending_ = false;
+    lastHeartbeatMs_ = 0;
     configKnown_ = false;
     channelKnown_ = false;
     snprintf(primaryChannelName_, sizeof(primaryChannelName_), "%s", "unknown");
@@ -69,7 +77,11 @@ bool U184Client::sendHeartbeat()
     meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
     toRadio.which_payload_variant = meshtastic_ToRadio_heartbeat_tag;
     toRadio.heartbeat = meshtastic_Heartbeat_init_default;
-    return sendToRadio(toRadio);
+    const bool sent = sendToRadio(toRadio);
+    if (sent) {
+        lastHeartbeatMs_ = millis();
+    }
+    return sent;
 }
 
 bool U184Client::sendAdmin(const meshtastic_AdminMessage &admin, bool wantResponse)
@@ -115,9 +127,16 @@ bool U184Client::requestNodes()
         setStatus("not ready");
         return false;
     }
-    nodeCount_ = 0;
+    if (nodeRefreshInProgress_) {
+        return false;
+    }
+    beginNodeRefresh();
     setStatus("refreshing nodes");
-    return sendWantConfig(kNodesNonce);
+    if (!sendWantConfig(kNodesNonce)) {
+        nodeRefreshInProgress_ = false;
+        return false;
+    }
+    return true;
 }
 
 bool U184Client::sendText(const char *text)
@@ -165,12 +184,32 @@ uint8_t U184Client::targetCount() const
     return count;
 }
 
-uint8_t U184Client::activeNodeCount() const
+bool U184Client::nodeIsActive(const U184Node &node, uint32_t now) const
+{
+    if (node.isMine) {
+        return false;
+    }
+    if (node.lastLivePacketMs != 0 && static_cast<uint32_t>(now - node.lastLivePacketMs) <= kActiveWindowMs) {
+        return true;
+    }
+    const time_t hostWallTime = time(nullptr);
+    if (node.lastHeard >= kPlausibleEpoch && hostWallTime >= static_cast<time_t>(kPlausibleEpoch)) {
+        const uint32_t nowEpoch = static_cast<uint32_t>(hostWallTime);
+        return nowEpoch >= node.lastHeard && nowEpoch - node.lastHeard <= kActiveWindowMs;
+    }
+    return false;
+}
+
+bool U184Client::nodeActive(uint8_t index, uint32_t now) const
+{
+    return index < nodeCount_ && nodeIsActive(nodes_[index], now);
+}
+
+uint8_t U184Client::activeNodeCount(uint32_t now) const
 {
     uint8_t count = 0;
     for (uint8_t i = 0; i < nodeCount_; ++i) {
-        const U184Node &node = nodes_[i];
-        if (!node.isMine && (node.lastHeard != 0 || node.snr != 0.0f)) {
+        if (nodeIsActive(nodes_[i], now)) {
             ++count;
         }
     }
@@ -198,12 +237,51 @@ bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t na
         if (remoteIndex == index) {
             target = node.nodeNum;
             snprintf(name, nameSize, "%s", node.longName[0] == '\0' ? "Unknown" : node.longName);
-            active = node.lastHeard != 0 || node.snr != 0.0f;
+            active = nodeIsActive(node, millis());
             return true;
         }
         ++remoteIndex;
     }
     return false;
+}
+
+uint8_t U184Client::targetIndexForNode(uint32_t nodeNum) const
+{
+    uint8_t index = 1;
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (!nodes_[i].isMine) {
+            if (nodes_[i].nodeNum == nodeNum) {
+                return index;
+            }
+            ++index;
+        }
+    }
+    return 0;
+}
+
+float U184Client::distanceToMineKm(uint32_t nodeNum) const
+{
+    const U184Node *mine = nullptr;
+    const U184Node *target = nullptr;
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (nodes_[i].isMine) {
+            mine = &nodes_[i];
+        }
+        if (nodes_[i].nodeNum == nodeNum) {
+            target = &nodes_[i];
+        }
+    }
+    if (mine == nullptr || target == nullptr || !mine->hasPosition || !target->hasPosition) {
+        return -1.0f;
+    }
+    const float latitude1 = static_cast<float>(mine->latitudeI) / 10000000.0f * kRadiansPerDegree;
+    const float latitude2 = static_cast<float>(target->latitudeI) / 10000000.0f * kRadiansPerDegree;
+    const float deltaLatitude = latitude2 - latitude1;
+    const float deltaLongitude = (static_cast<float>(target->longitudeI - mine->longitudeI) / 10000000.0f) *
+                                 kRadiansPerDegree;
+    const float a = sinf(deltaLatitude / 2.0f) * sinf(deltaLatitude / 2.0f) +
+                    cosf(latitude1) * cosf(latitude2) * sinf(deltaLongitude / 2.0f) * sinf(deltaLongitude / 2.0f);
+    return kEarthRadiusKm * 2.0f * atan2f(sqrtf(a), sqrtf(1.0f - a));
 }
 
 bool U184Client::applyLockedProfile()
@@ -285,13 +363,22 @@ void U184Client::loop(uint32_t now)
         frameSize_ = remaining;
     }
 
+    if (ready() && initialNodeRefreshPending_ && !nodeRefreshInProgress_) {
+        initialNodeRefreshPending_ = false;
+        requestNodes();
+    }
+
+    if (ready() && static_cast<uint32_t>(now - lastHeartbeatMs_) >= kHeartbeatIntervalMs) {
+        sendHeartbeat();
+    }
+
     if (handshake_ == Handshake::ConfigHeartbeat && now >= handshakeDeadlineMs_) {
         sendHeartbeat();
         handshake_ = Handshake::Nodes;
         handshakeDeadlineMs_ = now + kHandshakeSettleMs;
     } else if (handshake_ == Handshake::Nodes && handshakeDeadlineMs_ != 0 && now >= handshakeDeadlineMs_) {
         handshakeDeadlineMs_ = 0;
-        nodeCount_ = 0;
+        beginNodeRefresh();
         sendWantConfig(kNodesNonce);
     } else if (handshake_ == Handshake::Config && handshakeDeadlineMs_ != 0 && now >= handshakeDeadlineMs_) {
         handshakeDeadlineMs_ = 0;
@@ -314,20 +401,12 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
         break;
     case meshtastic_FromRadio_node_info_tag: {
         const meshtastic_NodeInfo &source = fromRadio.node_info;
-        // Stage 1 emits our owner record. Stage 2 is the actual NodeDB stream.
-        if ((handshake_ == Handshake::Nodes || handshake_ == Handshake::Ready) && nodeCount_ < kMaxNodes) {
-            U184Node &node = nodes_[nodeCount_++];
-            node.nodeNum = source.num;
-            node.lastHeard = source.last_heard;
-            node.snr = source.snr;
-            node.viaMqtt = source.via_mqtt;
-            node.hasHopsAway = source.has_hops_away;
-            node.hopsAway = source.hops_away;
-            node.isMine = source.num == myNodeNum_;
-            if (source.has_user) {
-                snprintf(node.longName, sizeof(node.longName), "%s", source.user.long_name);
-                snprintf(node.shortName, sizeof(node.shortName), "%s", source.user.short_name);
-            }
+        // Node-only config uses staging, preserving visible cached nodes until
+        // U184 has sent config_complete_id for a whole replacement snapshot.
+        if (nodeRefreshInProgress_) {
+            addNode(source, stagedNodes_, stagedNodeCount_);
+        } else if (handshake_ == Handshake::Ready) {
+            addNode(source, nodes_, nodeCount_);
         }
         break;
     }
@@ -372,6 +451,7 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
             handshake_ = Handshake::ConfigHeartbeat;
             handshakeDeadlineMs_ = now + kHandshakeSettleMs;
         } else if (fromRadio.config_complete_id == kNodesNonce && handshake_ == Handshake::Nodes) {
+            commitNodeRefresh();
             handshake_ = Handshake::Session;
             handshakeDeadlineMs_ = 0;
             char status[34] = {};
@@ -381,13 +461,18 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
                 setStatus("session request failed");
             }
         } else if (fromRadio.config_complete_id == kNodesNonce) {
+            commitNodeRefresh();
             setStatus("nodes refreshed");
         }
         break;
     case meshtastic_FromRadio_rebooted_tag:
         handshake_ = Handshake::Config;
         handshakeDeadlineMs_ = now + 1200;
+        myNodeNum_ = 0;
         nodeCount_ = 0;
+        stagedNodeCount_ = 0;
+        nodeRefreshInProgress_ = false;
+        initialNodeRefreshPending_ = false;
         sessionPasskey_.size = 0;
         setStatus("U184 rebooted");
         break;
@@ -400,6 +485,9 @@ void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet
 {
     if (packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
         return;
+    }
+    if (ready() && packet.from != 0) {
+        markNodeLive(packet.from, now);
     }
     if (packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP ||
         packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_COMPRESSED_APP) {
@@ -428,7 +516,94 @@ void U184Client::consumeAdmin(const meshtastic_Data_payload_t &payload)
     }
     if (admin.which_payload_variant == meshtastic_AdminMessage_get_owner_response_tag && sessionPasskey_.size != 0) {
         handshake_ = Handshake::Ready;
+        initialNodeRefreshPending_ = true;
         setStatus("ready");
+    }
+}
+
+bool U184Client::beginNodeRefresh()
+{
+    stagedNodeCount_ = 0;
+    memset(stagedNodes_, 0, sizeof(stagedNodes_));
+    nodeRefreshInProgress_ = true;
+    return true;
+}
+
+void U184Client::commitNodeRefresh()
+{
+    if (!nodeRefreshInProgress_) {
+        return;
+    }
+    // A config refresh is cached NodeDB data, not a new mesh reception.
+    // Preserve local live-packet timestamps so 1-hour active state does not
+    // disappear every 30 seconds on an U184 without wall-clock time.
+    for (uint8_t stagedIndex = 0; stagedIndex < stagedNodeCount_; ++stagedIndex) {
+        for (uint8_t currentIndex = 0; currentIndex < nodeCount_; ++currentIndex) {
+            if (stagedNodes_[stagedIndex].nodeNum == nodes_[currentIndex].nodeNum) {
+                stagedNodes_[stagedIndex].lastLivePacketMs = nodes_[currentIndex].lastLivePacketMs;
+                break;
+            }
+        }
+    }
+    memcpy(nodes_, stagedNodes_, sizeof(nodes_));
+    nodeCount_ = stagedNodeCount_;
+    nodeRefreshInProgress_ = false;
+}
+
+void U184Client::addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uint8_t &count)
+{
+    uint8_t index = count;
+    for (uint8_t i = 0; i < count; ++i) {
+        if (nodes[i].nodeNum == source.num) {
+            index = i;
+            break;
+        }
+    }
+    if (index == count) {
+        if (count >= kMaxNodes) {
+            return;
+        }
+        ++count;
+    }
+    const uint32_t lastLivePacketMs = nodes[index].lastLivePacketMs;
+    U184Node &node = nodes[index];
+    node = U184Node{};
+    node.lastLivePacketMs = lastLivePacketMs;
+    node.nodeNum = source.num;
+    node.lastHeard = source.last_heard;
+    node.snr = source.snr;
+    node.viaMqtt = source.via_mqtt;
+    node.hasHopsAway = source.has_hops_away;
+    node.hopsAway = source.hops_away;
+    node.isMine = source.num == myNodeNum_;
+    node.hasPosition = source.has_position && source.position.has_latitude_i && source.position.has_longitude_i;
+    node.latitudeI = source.position.latitude_i;
+    node.longitudeI = source.position.longitude_i;
+    node.hasDeviceMetrics = source.has_device_metrics;
+    node.batteryLevel = source.device_metrics.battery_level;
+    node.voltage = source.device_metrics.voltage;
+    if (source.has_user) {
+        snprintf(node.longName, sizeof(node.longName), "%s", source.user.long_name);
+        snprintf(node.shortName, sizeof(node.shortName), "%s", source.user.short_name);
+        node.hardwareModel = source.user.hw_model;
+        node.role = source.user.role;
+    }
+    if (node.longName[0] == '\0') {
+        if (node.shortName[0] != '\0') {
+            snprintf(node.longName, sizeof(node.longName), "%s", node.shortName);
+        } else {
+            snprintf(node.longName, sizeof(node.longName), "!%08lx", static_cast<unsigned long>(node.nodeNum));
+        }
+    }
+}
+
+void U184Client::markNodeLive(uint32_t nodeNum, uint32_t now)
+{
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (nodes_[i].nodeNum == nodeNum) {
+            nodes_[i].lastLivePacketMs = now;
+            return;
+        }
     }
 }
 

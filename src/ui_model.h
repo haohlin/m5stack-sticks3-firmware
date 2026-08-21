@@ -4,14 +4,17 @@
 #include <stdint.h>
 
 // Root pages are quick information tabs. ChatList is one scrollable list:
-// primary channel at index zero followed by remote nodes.
+// primary channel at index zero followed by remote nodes. NodeList exposes
+// per-node hardware and mesh data without mixing it into conversation history.
 enum class UiPage : uint8_t { Chats, Mesh, Radio };
 
-enum class UiLevel : uint8_t { Root, ChatList, Conversation, ReplyComposer };
+enum class UiLevel : uint8_t { Root, ChatList, Conversation, ReplyComposer, NodeList, NodeDetails };
 
 enum class UiAction : uint8_t {
     None,
     OpenChatList,
+    OpenNodeList,
+    OpenNodeDetails,
     OpenConversation,
     OpenReplyComposer,
     SendSelectedTemplate,
@@ -24,6 +27,7 @@ class UiModel {
     UiPage page() const { return page_; }
     UiLevel level() const { return level_; }
     uint8_t targetIndex() const { return targetIndex_; }
+    uint8_t nodeIndex() const { return nodeIndex_; }
     uint8_t templateIndex() const { return templateIndex_; }
     uint8_t messageIndex() const { return messageIndex_; }
 
@@ -33,6 +37,20 @@ class UiModel {
         if (targetIndex_ >= targetCount_) {
             targetIndex_ = 0;
         }
+    }
+
+    void setNodeCount(uint8_t value)
+    {
+        nodeCount_ = value;
+        if (nodeCount_ == 0 || nodeIndex_ >= nodeCount_) {
+            nodeIndex_ = 0;
+        }
+    }
+
+    void setTargetIndex(uint8_t value)
+    {
+        targetIndex_ = value < targetCount_ ? value : 0;
+        messageIndex_ = 0;
     }
 
     void setSelectedMessageCount(uint8_t value)
@@ -53,6 +71,17 @@ class UiModel {
         }
         if (level_ == UiLevel::ChatList) {
             level_ = UiLevel::Conversation;
+            conversationReturnLevel_ = UiLevel::ChatList;
+            messageIndex_ = 0;
+            return UiAction::OpenConversation;
+        }
+        if (level_ == UiLevel::NodeList) {
+            level_ = UiLevel::NodeDetails;
+            return UiAction::OpenNodeDetails;
+        }
+        if (level_ == UiLevel::NodeDetails) {
+            level_ = UiLevel::Conversation;
+            conversationReturnLevel_ = UiLevel::NodeDetails;
             messageIndex_ = 0;
             return UiAction::OpenConversation;
         }
@@ -72,7 +101,11 @@ class UiModel {
                 level_ = UiLevel::ChatList;
                 return UiAction::OpenChatList;
             }
-            return page_ == UiPage::Mesh ? UiAction::RefreshNodes : UiAction::None;
+            if (page_ == UiPage::Mesh) {
+                level_ = UiLevel::NodeList;
+                return UiAction::OpenNodeList;
+            }
+            return UiAction::None;
         }
         if (level_ == UiLevel::ChatList) {
             targetIndex_ = static_cast<uint8_t>((targetIndex_ + 1) % targetCount_);
@@ -80,23 +113,22 @@ class UiModel {
             messageIndex_ = static_cast<uint8_t>((messageIndex_ + 1) % selectedMessageCount_);
         } else if (level_ == UiLevel::ReplyComposer) {
             templateIndex_ = static_cast<uint8_t>((templateIndex_ + 1) % kTemplateCount);
+        } else if (level_ == UiLevel::NodeList && nodeCount_ > 0) {
+            nodeIndex_ = static_cast<uint8_t>((nodeIndex_ + 1) % nodeCount_);
         }
         return UiAction::None;
     }
 
-    // B hold is contextual shortcut: direct reply from a row or transcript,
-    // and alternative send confirmation in the composer.
-    UiAction holdB()
+    // B hold stays in the current list and repeatedly calls this method. It
+    // never sends or enters a page, so a held button cannot cause an accidental
+    // radio message.
+    UiAction fastScroll()
     {
-        if (level_ == UiLevel::ChatList) {
-            enterReply(UiLevel::ChatList);
-            return UiAction::OpenReplyComposer;
+        if (level_ == UiLevel::ChatList || level_ == UiLevel::Conversation || level_ == UiLevel::ReplyComposer ||
+            level_ == UiLevel::NodeList) {
+            return tapB();
         }
-        if (level_ == UiLevel::Conversation) {
-            enterReply(UiLevel::Conversation);
-            return UiAction::OpenReplyComposer;
-        }
-        return level_ == UiLevel::ReplyComposer ? UiAction::SendSelectedTemplate : UiAction::None;
+        return UiAction::None;
     }
 
     UiAction holdA()
@@ -107,7 +139,9 @@ class UiModel {
         if (level_ == UiLevel::ReplyComposer) {
             level_ = replyReturnLevel_;
         } else if (level_ == UiLevel::Conversation) {
-            level_ = UiLevel::ChatList;
+            level_ = conversationReturnLevel_;
+        } else if (level_ == UiLevel::NodeDetails) {
+            level_ = UiLevel::NodeList;
         } else {
             level_ = UiLevel::Root;
         }
@@ -131,13 +165,16 @@ class UiModel {
         templateIndex_ = 0;
     }
 
-    static constexpr uint8_t kTemplateCount = 6;
+    static constexpr uint8_t kTemplateCount = 11;
     UiPage page_ = UiPage::Chats;
     UiLevel level_ = UiLevel::Root;
     UiLevel replyReturnLevel_ = UiLevel::Conversation;
+    UiLevel conversationReturnLevel_ = UiLevel::ChatList;
     uint8_t targetCount_ = 1;
+    uint8_t nodeCount_ = 0;
     uint8_t selectedMessageCount_ = 0;
     uint8_t targetIndex_ = 0;
+    uint8_t nodeIndex_ = 0;
     uint8_t templateIndex_ = 0;
     uint8_t messageIndex_ = 0;
 };

@@ -11,10 +11,19 @@ struct U184Node {
     char longName[37] = "Unknown";
     char shortName[5] = "";
     uint32_t lastHeard = 0;
+    uint32_t lastLivePacketMs = 0;
     float snr = 0.0f;
     bool viaMqtt = false;
     bool hasHopsAway = false;
     uint8_t hopsAway = 0;
+    meshtastic_HardwareModel hardwareModel = _meshtastic_HardwareModel_MIN;
+    meshtastic_Config_DeviceConfig_Role role = _meshtastic_Config_DeviceConfig_Role_MIN;
+    bool hasPosition = false;
+    int32_t latitudeI = 0;
+    int32_t longitudeI = 0;
+    bool hasDeviceMetrics = false;
+    uint8_t batteryLevel = 0;
+    float voltage = 0.0f;
     bool isMine = false;
 };
 
@@ -32,9 +41,12 @@ class U184Client {
 
     uint8_t nodeCount() const { return nodeCount_; }
     const U184Node *node(uint8_t index) const { return index < nodeCount_ ? &nodes_[index] : nullptr; }
+    bool nodeActive(uint8_t index, uint32_t now) const;
+    float distanceToMineKm(uint32_t nodeNum) const;
     uint8_t targetCount() const;
-    uint8_t activeNodeCount() const;
+    uint8_t activeNodeCount(uint32_t now) const;
     bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active) const;
+    uint8_t targetIndexForNode(uint32_t nodeNum) const;
     uint8_t messageCountForTarget(uint32_t target) const { return messages_.countForTarget(target); }
     const MessageRecord *messageForTarget(uint32_t target, uint8_t index) const { return messages_.forTarget(target, index); }
     const MessageRecord *newestMessage() const { return messages_.newest(); }
@@ -55,12 +67,16 @@ class U184Client {
     int8_t lastQueueResult() const { return lastQueueResult_; }
     uint8_t queueFree() const { return queueFree_; }
     uint8_t queueMax() const { return queueMax_; }
+    bool refreshingNodes() const { return nodeRefreshInProgress_; }
 
   private:
     enum class Handshake : uint8_t { Idle, Config, ConfigHeartbeat, Nodes, Session, Ready };
 
     static constexpr uint32_t kConfigNonce = 69420;
     static constexpr uint32_t kNodesNonce = 69421;
+    static constexpr uint32_t kHeartbeatIntervalMs = 60000;
+    static constexpr uint32_t kActiveWindowMs = 60UL * 60UL * 1000UL;
+    static constexpr uint32_t kPlausibleEpoch = 1577836800UL;
     static constexpr size_t kFrameBufferSize = 516;
     static constexpr uint8_t kMaxNodes = 24;
 
@@ -73,6 +89,11 @@ class U184Client {
     void consumePacket(uint32_t now, const meshtastic_MeshPacket &packet);
     void consumeAdmin(const meshtastic_Data_payload_t &payload);
     void setStatus(const char *text);
+    bool beginNodeRefresh();
+    void commitNodeRefresh();
+    void addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uint8_t &count);
+    void markNodeLive(uint32_t nodeNum, uint32_t now);
+    bool nodeIsActive(const U184Node &node, uint32_t now) const;
 
     Handshake handshake_ = Handshake::Idle;
     uint32_t handshakeDeadlineMs_ = 0;
@@ -81,6 +102,11 @@ class U184Client {
     size_t frameSize_ = 0;
     U184Node nodes_[kMaxNodes] = {};
     uint8_t nodeCount_ = 0;
+    U184Node stagedNodes_[kMaxNodes] = {};
+    uint8_t stagedNodeCount_ = 0;
+    bool nodeRefreshInProgress_ = false;
+    bool initialNodeRefreshPending_ = false;
+    uint32_t lastHeartbeatMs_ = 0;
     meshtastic_Config_LoRaConfig lora_ = meshtastic_Config_LoRaConfig_init_default;
     bool configKnown_ = false;
     bool channelKnown_ = false;

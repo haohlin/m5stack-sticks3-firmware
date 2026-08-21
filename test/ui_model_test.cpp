@@ -38,7 +38,7 @@ int main()
     assert(profile.channelNum == 0);
     assert(profile.frequencyOverrideMHz == 478.875f);
     assert(kU184HardwareMaxTransmitPowerDbm == 22);
-    assert(profile.transmitPowerDbm == 19);
+    assert(profile.transmitPowerDbm == kCnRuntimeTransmitPowerDbm);
     assert(profile.rxBoostedGain);
     assert(profile.hopLimit == 7);
     assert(profile.primaryChannelName[0] == 'm');
@@ -74,6 +74,7 @@ int main()
 
     UiModel model;
     model.setTargetCount(5); // primary channel plus four remote nodes
+    model.setNodeCount(4);   // local U184 plus three remote nodes
     model.setSelectedMessageCount(4);
 
     // Root uses A for tabs and B for contextual entry; primary channel remains
@@ -109,22 +110,36 @@ int main()
     assert(model.level() == UiLevel::Root);
     assert(model.page() == UiPage::Chats);
 
-    // B hold from a row is direct-reply shortcut; A hold cancels to that row.
+    // B hold is accelerated in-place scrolling. It never starts a reply or
+    // sends a message, avoiding accidental radio traffic from a held button.
     assert(model.tapB() == UiAction::OpenChatList);
-    assert(model.holdB() == UiAction::OpenReplyComposer);
-    assert(model.level() == UiLevel::ReplyComposer);
-    assert(model.holdA() == UiAction::None);
-    assert(model.level() == UiLevel::ChatList);
+    assert(model.targetIndex() == 2);
+    assert(model.fastScroll() == UiAction::None);
+    assert(model.targetIndex() == 3);
     assert(model.holdA() == UiAction::None);
     assert(model.level() == UiLevel::Root);
 
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Mesh);
-    assert(model.tapB() == UiAction::RefreshNodes);
+    assert(model.tapB() == UiAction::OpenNodeList);
+    assert(model.level() == UiLevel::NodeList);
+    assert(model.nodeIndex() == 0);
+    assert(model.fastScroll() == UiAction::None);
+    assert(model.nodeIndex() == 1);
+    assert(model.tapA() == UiAction::OpenNodeDetails);
+    assert(model.level() == UiLevel::NodeDetails);
+    assert(model.tapA() == UiAction::OpenConversation);
+    assert(model.level() == UiLevel::Conversation);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::NodeDetails);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::NodeList);
+    assert(model.holdA() == UiAction::None);
+    assert(model.level() == UiLevel::Root);
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Radio);
     // Radio remains read-only. Locked values change only over USB.
-    assert(model.holdB() == UiAction::None);
+    assert(model.fastScroll() == UiAction::None);
     assert(model.tapB() == UiAction::None);
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Chats);
