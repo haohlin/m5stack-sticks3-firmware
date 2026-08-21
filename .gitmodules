@@ -1,0 +1,4 @@
+[submodule "meshtastic-firmware"]
+	path = meshtastic-firmware
+	url = https://github.com/haohlin/firmware.git
+	branch = feature/u184-cn470-22dbm

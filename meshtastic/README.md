@@ -2,7 +2,8 @@
 
 M5StickS3 permanent UART host for an M5Stack Unit LoRaWAN-CN470 running experimental u184-cn470 Meshtastic target.
 
-This is not a Cardputer ADV Launcher app. Build and install it as normal M5StickS3 PlatformIO image.
+This is not a Cardputer ADV Launcher app. Build and install it as a normal
+M5StickS3 PlatformIO image.
 
 ## Wiring
 
@@ -20,7 +21,7 @@ Firmware sets U184 link to 115200 8N1. Verify labels and voltage with official p
 ## Build
 
 ~~~sh
-cd apps/u184-stick-host
+cd meshtastic
 pio run -e m5stack-sticks3
 ~~~
 
@@ -47,11 +48,20 @@ Short A cycles root tabs: `Chats → Mesh → Radio`. Root Chats gives a current
 
 Selecting primary channel broadcasts; selecting a remote node sends direct text and requests acknowledgement. The transcript retains 32 messages in StickS3 RAM for current boot; it is not written to U184 or storage.
 
-The compiled profile is `CN`, slot `0`, frequency override `478.875 MHz`, `LongFast`, RX boosted gain, hop limit `7`, primary `mesh-HZW` with default key byte `0x01`, and **19 dBm** transmit power. U184-CN470 hardware is rated for 22 dBm, but Meshtastic's CN regional profile clamps unlicensed runtime power to 19 dBm; 19 dBm is therefore the real locked on-air value. The normal UI cannot change this profile.
+The compiled profile is `CN`, slot `0`, frequency override `478.875 MHz`,
+`LongFast`, RX boosted gain, hop limit `7`, primary `mesh-HZW` with default key
+byte `0x01`, and **22 dBm** configured transmit power. The normal UI cannot
+change this profile. API acceptance is not a calibrated antenna-output
+measurement; an RF meter is required for that claim.
 
 Hold A for 1 second on any root tab opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI. This is the only supported route for future developer configuration changes. Close that client before holding A again to return to standalone mode.
 
-While standalone mode is active, its USB CDC developer console accepts `status`, `nodes`, `send`, `apply-profile`, `bridge`, and `cycle-u184` followed by Enter. `apply-profile` writes locked compiled profile. `bridge` enters raw USB-to-U184 UART mode for validated RUI recovery tools; flash or reset StickS3 to return to host UI. These are developer recovery/configuration actions, not exposed in normal UI.
+While standalone mode is active, its USB CDC developer console accepts `status`,
+`nodes`, `send`, `apply-profile`, `bridge`, `flash-bridge`, and `cycle-u184`
+followed by Enter. `apply-profile` writes locked compiled profile. `bridge`
+opens manual USB-to-U184 UART mode. `flash-bridge` is the binary-transparent,
+temporary bridge used by the official RAK sender and returns to host UI after
+transfer idle. These are developer actions, not normal UI controls.
 
 `status` reports the U184 firmware version, hardware-model enum, LoRa region/channel/preset, primary-channel name, and an eight-hex-digit FNV fingerprint plus byte length of the primary PSK. It never prints the PSK. Two nodes must use the same primary-channel name and PSK to exchange messages; matching only `478.875 MHz` is insufficient.
 

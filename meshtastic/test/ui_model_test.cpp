@@ -38,8 +38,8 @@ int main()
     assert(profile.channelNum == 0);
     assert(profile.frequencyOverrideMHz == 478.875f);
     assert(kU184HardwareMaxTransmitPowerDbm == 22);
-    assert(kCnRuntimeTransmitPowerDbm == 19);
-    assert(profile.transmitPowerDbm == 19);
+    assert(kCnRuntimeTransmitPowerDbm == 22);
+    assert(profile.transmitPowerDbm == 22);
     assert(profile.rxBoostedGain);
     assert(profile.hopLimit == 7);
     assert(profile.primaryChannelName[0] == 'm');
@@ -55,6 +55,7 @@ int main()
     assert(parseDebugCommand("send") == DebugCommand::Send);
     assert(parseDebugCommand("apply-profile") == DebugCommand::ApplyLockedProfile);
     assert(parseDebugCommand("bridge") == DebugCommand::EnterBridge);
+    assert(parseDebugCommand("flash-bridge") == DebugCommand::EnterFlashBridge);
     assert(parseDebugCommand("cycle-u184") == DebugCommand::CycleU184);
     assert(parseDebugCommand("unknown") == DebugCommand::Unknown);
 

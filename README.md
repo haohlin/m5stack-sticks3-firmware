@@ -1,0 +1,82 @@
+# M5StickS3 Meshtastic Host
+
+> Portrait, two-button Meshtastic companion for M5StickS3 + M5Stack Unit
+> LoRaWAN-CN470 (U184 / RAK3172-E).
+
+**Version `0.1.0` · public hardware firmware · no CI by design**
+
+```mermaid
+flowchart LR
+    mac[Mac development host] -->|USB CDC| stick[M5StickS3<br/>portrait host UI]
+    stick -->|Port C UART, 115200 8N1| u184[U184 / RAK3172-E<br/>Meshtastic node]
+    u184 <-->|LoRa 478.875 MHz| mesh[Meshtastic peers]
+    phone[Meshtastic phone app] <-->|Bluetooth / local node| mesh
+```
+
+## What lives here
+
+| Path | Purpose |
+| --- | --- |
+| [`meshtastic/`](meshtastic) | Standalone M5StickS3 firmware: portrait UI, PhoneAPI host, message/node views, transparent flash bridge. |
+| [`meshtastic-firmware/`](meshtastic-firmware) | Git submodule pinned to public fork of official Meshtastic firmware with U184-CN470 changes. |
+| [`tools/`](tools) | Deterministic build, Stick upload, U184 deploy, verification, and release gate scripts. |
+| [`skills/`](skills) | Reusable Codex/agent development skill. |
+
+This repository contains no Cardputer ADV app, Launcher contract, or Cardputer
+collection tooling. Those remain in `m5stack-cardputer-adv-firmware`.
+
+## Fast path
+
+```sh
+git clone --recurse-submodules https://github.com/haohlin/m5stack-sticks3-firmware.git
+cd m5stack-sticks3-firmware
+tools/test-ui.sh
+tools/build-stick.sh
+tools/flash-stick.sh /dev/cu.usbmodemXXXX
+tools/verify-u184.sh /dev/cu.usbmodemXXXX --power-cycle
+```
+
+Use `tools/deploy-u184.sh /dev/cu.usbmodemXXXX` only to deliberately build and
+flash U184 firmware through StickS3. It uses RAK's official sender; it is not a
+custom YMODEM implementation.
+
+## Device experience
+
+- Persistent compact status bar: battery, connection, active/known node count,
+  unread-text bell.
+- Portrait chats, node list/details, and radio profile; no refresh flicker.
+- A: root tabs/enter. B: contextual scroll/action. Hold A: return. Hold B:
+  fast scroll. See [`meshtastic/README.md`](meshtastic/README.md).
+- Fixed radio profile: CN code `4`, LongFast, `478.875 MHz`, configured
+  `22 dBm`, RX boost, hops `7`, `mesh-HZW` primary channel.
+
+## Source provenance
+
+`meshtastic-firmware` is a submodule of
+[haohlin/firmware](https://github.com/haohlin/firmware), a fork of
+[meshtastic/firmware](https://github.com/meshtastic/firmware). Its
+`feature/u184-cn470-22dbm` branch is rebased on upstream `develop` and carries
+only U184 target, profile, and official-RAK deployment changes.
+
+M5Unified and Meshtastic-Arduino remain official PlatformIO dependencies; their
+source is fetched from declared upstream repositories, never copied into this
+repository. RAK distributes `uploader_ymodem.py` as an official Board Manager
+archive rather than a Git source repository, so U184 fork downloads it by
+official URL and verifies declared MD5 before use.
+
+## Proof levels
+
+Build success proves code. U184 API readback proves accepted configuration.
+Queue success proves local enqueue. Peer-visible receive plus fresh reply prove
+two-way LoRa. Configured transmit power is not calibrated radiated-power proof.
+
+## Releases
+
+Read [VERSIONING.md](VERSIONING.md). No CI intentionally: each release needs
+physical StickS3 and U184 verification. Release artifact is StickS3
+`firmware.bin` plus SHA-256; U184 binary remains built/reproducible from its
+pinned Meshtastic fork.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
