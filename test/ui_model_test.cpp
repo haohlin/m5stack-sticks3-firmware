@@ -54,6 +54,7 @@ int main()
     assert(parseDebugCommand("nodes") == DebugCommand::Nodes);
     assert(parseDebugCommand("send") == DebugCommand::Send);
     assert(parseDebugCommand("apply-profile") == DebugCommand::ApplyLockedProfile);
+    assert(parseDebugCommand("bridge") == DebugCommand::EnterBridge);
     assert(parseDebugCommand("cycle-u184") == DebugCommand::CycleU184);
     assert(parseDebugCommand("unknown") == DebugCommand::Unknown);
 

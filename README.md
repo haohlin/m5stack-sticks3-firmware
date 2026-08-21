@@ -51,7 +51,7 @@ The compiled profile is `CN`, slot `0`, frequency override `478.875 MHz`, `LongF
 
 Hold A for 1 second on any root tab opens raw USB bridge mode. It exposes U184 serial over StickS3 USB CDC for Meshtastic Web Serial or CLI. This is the only supported route for future developer configuration changes. Close that client before holding A again to return to standalone mode.
 
-While standalone mode is active, its USB CDC developer console accepts `status`, `nodes`, `send`, `apply-profile`, and `cycle-u184` followed by Enter. `apply-profile` writes locked compiled profile. It is a developer recovery/configuration action, not exposed in normal UI.
+While standalone mode is active, its USB CDC developer console accepts `status`, `nodes`, `send`, `apply-profile`, `bridge`, and `cycle-u184` followed by Enter. `apply-profile` writes locked compiled profile. `bridge` enters raw USB-to-U184 UART mode for validated RUI recovery tools; flash or reset StickS3 to return to host UI. These are developer recovery/configuration actions, not exposed in normal UI.
 
 `status` reports the U184 firmware version, hardware-model enum, LoRa region/channel/preset, primary-channel name, and an eight-hex-digit FNV fingerprint plus byte length of the primary PSK. It never prints the PSK. Two nodes must use the same primary-channel name and PSK to exchange messages; matching only `478.875 MHz` is insufficient.
 

@@ -789,11 +789,14 @@ void pollDebugCommand()
             case DebugCommand::ApplyLockedProfile:
                 u184.applyLockedProfile();
                 break;
+            case DebugCommand::EnterBridge:
+                enterRawBridge(Mode::Bridge);
+                return;
             case DebugCommand::CycleU184:
                 powerCycleU184();
                 break;
             case DebugCommand::Unknown:
-                Serial.println("[U184] commands: status nodes send apply-profile cycle-u184");
+                Serial.println("[U184] commands: status nodes send apply-profile bridge cycle-u184");
                 break;
             }
             debugCommandLength = 0;
