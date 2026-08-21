@@ -35,6 +35,8 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     lastHeartbeatMs_ = 0;
     profileReconciliationPending_ = true;
     profileRetryAtMs_ = 0;
+    myNodeNum_ = 0;
+    lora_ = meshtastic_Config_LoRaConfig_init_default;
     configKnown_ = false;
     channelKnown_ = false;
     snprintf(primaryChannelName_, sizeof(primaryChannelName_), "%s", "unknown");
@@ -52,6 +54,9 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     handshake_ = Handshake::Config;
     setStatus("requesting config");
     sendWantConfig(kConfigNonce);
+    // A power cycle can make the first request arrive before the RAK3172 is
+    // ready. Keep retrying until a complete config snapshot arrives.
+    handshakeDeadlineMs_ = millis() + kConfigRetryDelayMs;
 }
 
 bool U184Client::sendToRadio(const meshtastic_ToRadio &toRadio)
