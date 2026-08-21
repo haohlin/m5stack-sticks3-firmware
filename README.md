@@ -28,7 +28,7 @@ PlatformIO has no official StickS3 board ID in espressif32 6.7.0, so this projec
 
 ## Operation
 
-Boot opens portrait standalone mode. It power-cycles U184 Port C, performs Meshtastic's two-stage PhoneAPI handshake, reads the local node database and LoRa configuration, then obtains an in-memory Admin session key. It does not print or persist that key.
+Boot opens portrait standalone mode. It power-cycles U184 Port C, performs Meshtastic's two-stage PhoneAPI handshake, reads the local node database and LoRa configuration, then obtains an in-memory Admin session key. It does not print or persist that key. After every authenticated handshake, including either device restarting, the Stick verifies the compiled channel and LoRa profile. A mismatch is restored once through PhoneAPI and then verified after U184 reconnects; a matching profile is never rewritten.
 
 The 135×240 vertical UI is a black-box messenger. Its 14-pixel persistent top bar shows a bell, active/known remote-node count, U184 link state, and battery icon. Incoming text is rendered immediately, plays a short low-volume speaker chime, and lights the bell until a conversation is opened.
 

@@ -38,7 +38,8 @@ int main()
     assert(profile.channelNum == 0);
     assert(profile.frequencyOverrideMHz == 478.875f);
     assert(kU184HardwareMaxTransmitPowerDbm == 22);
-    assert(profile.transmitPowerDbm == kCnRuntimeTransmitPowerDbm);
+    assert(kCnRuntimeTransmitPowerDbm == 19);
+    assert(profile.transmitPowerDbm == 19);
     assert(profile.rxBoostedGain);
     assert(profile.hopLimit == 7);
     assert(profile.primaryChannelName[0] == 'm');

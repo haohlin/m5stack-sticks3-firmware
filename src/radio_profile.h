@@ -4,8 +4,9 @@
 #include <stdint.h>
 #include <string.h>
 
-// U184-CN470 radio design rating. Meshtastic's CN regional profile clamps
-// unlicensed operation to 19 dBm, so the deployed profile below must use 19.
+// U184-CN470 hardware can drive 22 dBm.  Meshtastic's upstream CN470 profile
+// currently accepts 19 dBm, so this is the effective on-air value that an
+// authenticated U184 can persist and report after every reboot.
 constexpr int8_t kU184HardwareMaxTransmitPowerDbm = 22;
 constexpr int8_t kCnRuntimeTransmitPowerDbm = 19;
 

@@ -103,15 +103,7 @@ void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_
 
 bool expectedRadioProfile()
 {
-    const CardputerRadioProfile profile = cardputerRadioProfile();
-    const auto &lora = u184.lora();
-    return u184.configKnown() && lora.region == meshtastic_Config_LoRaConfig_RegionCode_CN &&
-           lora.channel_num == profile.channelNum &&
-           lora.override_frequency > profile.frequencyOverrideMHz - 0.001f &&
-           lora.override_frequency < profile.frequencyOverrideMHz + 0.001f && lora.tx_power == profile.transmitPowerDbm &&
-           lora.sx126x_rx_boosted_gain == profile.rxBoostedGain && lora.hop_limit == profile.hopLimit &&
-           lora.modem_preset == meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST &&
-           u184.primaryChannelMatchesLockedProfile();
+    return u184.lockedProfileMatches();
 }
 
 bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)

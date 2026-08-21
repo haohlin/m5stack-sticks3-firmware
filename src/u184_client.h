@@ -38,6 +38,7 @@ class U184Client {
     bool sendText(const char *text);
     bool sendTextToTarget(const char *text, uint32_t target);
     bool applyLockedProfile();
+    bool lockedProfileMatches() const;
 
     // NodeDB stays complete for diagnostics. The standalone UI exposes only
     // U184 itself plus ten remote nodes heard during the active one-hour window.
@@ -82,6 +83,7 @@ class U184Client {
     static constexpr uint32_t kNodesNonce = 69421;
     static constexpr uint32_t kHeartbeatIntervalMs = 60000;
     static constexpr uint32_t kConfigRetryDelayMs = 1200;
+    static constexpr uint32_t kProfileRetryDelayMs = 3000;
     static constexpr uint32_t kActiveWindowMs = 60UL * 60UL * 1000UL;
     static constexpr uint32_t kPlausibleEpoch = 1577836800UL;
     static constexpr size_t kFrameBufferSize = 516;
@@ -93,9 +95,10 @@ class U184Client {
     bool sendHeartbeat(uint32_t now);
     bool sendAdmin(const meshtastic_AdminMessage &admin, bool wantResponse = true);
     bool requestSession();
+    void reconcileLockedProfile(uint32_t now);
     void consumeFrame(uint32_t now, const uint8_t *payload, size_t length);
     void consumePacket(uint32_t now, const meshtastic_MeshPacket &packet);
-    void consumeAdmin(const meshtastic_Data_payload_t &payload);
+    void consumeAdmin(uint32_t now, const meshtastic_Data_payload_t &payload);
     void setStatus(const char *text);
     void beginNodeRefresh();
     void commitNodeRefresh();
@@ -116,6 +119,8 @@ class U184Client {
     uint32_t nodeRevision_ = 0;
     bool initialNodeRefreshPending_ = false;
     uint32_t lastHeartbeatMs_ = 0;
+    bool profileReconciliationPending_ = true;
+    uint32_t profileRetryAtMs_ = 0;
     meshtastic_Config_LoRaConfig lora_ = meshtastic_Config_LoRaConfig_init_default;
     bool configKnown_ = false;
     bool channelKnown_ = false;

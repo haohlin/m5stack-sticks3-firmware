@@ -33,6 +33,8 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     nodeRevision_ = 0;
     initialNodeRefreshPending_ = false;
     lastHeartbeatMs_ = 0;
+    profileReconciliationPending_ = true;
+    profileRetryAtMs_ = 0;
     configKnown_ = false;
     channelKnown_ = false;
     snprintf(primaryChannelName_, sizeof(primaryChannelName_), "%s", "unknown");
@@ -386,6 +388,34 @@ bool U184Client::applyLockedProfile()
     return sent;
 }
 
+bool U184Client::lockedProfileMatches() const
+{
+    const CardputerRadioProfile profile = cardputerRadioProfile();
+    return configKnown_ && channelKnown_ && lora_.region == meshtastic_Config_LoRaConfig_RegionCode_CN &&
+           lora_.channel_num == profile.channelNum && lora_.override_frequency > profile.frequencyOverrideMHz - 0.001f &&
+           lora_.override_frequency < profile.frequencyOverrideMHz + 0.001f && lora_.tx_power == profile.transmitPowerDbm &&
+           lora_.sx126x_rx_boosted_gain == profile.rxBoostedGain && lora_.hop_limit == profile.hopLimit &&
+           lora_.modem_preset == meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST && primaryChannelMatchesLockedProfile_;
+}
+
+void U184Client::reconcileLockedProfile(uint32_t now)
+{
+    if (!profileReconciliationPending_ || !ready() || static_cast<int32_t>(now - profileRetryAtMs_) < 0) {
+        return;
+    }
+
+    if (lockedProfileMatches()) {
+        profileReconciliationPending_ = false;
+        setStatus("profile verified");
+        return;
+    }
+
+    setStatus("restoring profile");
+    if (!applyLockedProfile()) {
+        profileRetryAtMs_ = now + kProfileRetryDelayMs;
+    }
+}
+
 void U184Client::loop(uint32_t now)
 {
     while (Serial1.available()) {
@@ -416,7 +446,9 @@ void U184Client::loop(uint32_t now)
         frameSize_ = remaining;
     }
 
-    if (ready() && initialNodeRefreshPending_ && !nodeRefreshInProgress_) {
+    reconcileLockedProfile(now);
+
+    if (ready() && !profileReconciliationPending_ && initialNodeRefreshPending_ && !nodeRefreshInProgress_) {
         initialNodeRefreshPending_ = false;
         requestNodes();
     }
@@ -527,6 +559,8 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
         nodeRefreshInProgress_ = false;
         initialNodeRefreshPending_ = false;
         sessionPasskey_.size = 0;
+        profileReconciliationPending_ = true;
+        profileRetryAtMs_ = 0;
         setStatus("U184 rebooted");
         break;
     default:
@@ -553,11 +587,11 @@ void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet
         latestReceivedMs_ = now;
         setStatus("message received");
     } else if (packet.decoded.portnum == meshtastic_PortNum_ADMIN_APP) {
-        consumeAdmin(packet.decoded.payload);
+        consumeAdmin(now, packet.decoded.payload);
     }
 }
 
-void U184Client::consumeAdmin(const meshtastic_Data_payload_t &payload)
+void U184Client::consumeAdmin(uint32_t now, const meshtastic_Data_payload_t &payload)
 {
     meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_default;
     pb_istream_t stream = pb_istream_from_buffer(payload.bytes, payload.size);
@@ -570,6 +604,8 @@ void U184Client::consumeAdmin(const meshtastic_Data_payload_t &payload)
     if (admin.which_payload_variant == meshtastic_AdminMessage_get_owner_response_tag && sessionPasskey_.size != 0) {
         handshake_ = Handshake::Ready;
         initialNodeRefreshPending_ = true;
+        profileReconciliationPending_ = true;
+        profileRetryAtMs_ = now;
         setStatus("ready");
     }
 }
