@@ -18,7 +18,9 @@ constexpr uint32_t kFastScrollRepeatMs = 120;
 constexpr uint32_t kNodeRefreshIntervalMs = 30000;
 constexpr uint32_t kRecoveryModeHoldMs = 3000;
 constexpr uint32_t kRecoveryBootHoldMs = 4000;
-constexpr size_t kBridgeBurst = 192;
+constexpr uint32_t kFlashBridgeIdleExitMs = 5000;
+constexpr size_t kBridgeBurst = 512;
+constexpr size_t kU184UartBufferSize = 2048;
 constexpr uint8_t kChatRows = 4;
 constexpr uint8_t kTranscriptRows = 3;
 constexpr uint8_t kTemplateRows = 6;
@@ -37,7 +39,7 @@ constexpr const char *kTemplates[] = {
     "Copy that",   "Stand by",    "ETA 5 min", "All clear",   "Call me",
 };
 
-enum class Mode : uint8_t { Ui, Bridge, Recovery };
+enum class Mode : uint8_t { Ui, Bridge, FlashBridge, Recovery };
 
 Mode mode = Mode::Ui;
 UiModel uiModel;
@@ -58,6 +60,7 @@ bool lastReadyState = false;
 uint8_t unreadMessages = 0;
 char debugCommand[20] = {};
 uint8_t debugCommandLength = 0;
+uint32_t flashBridgeLastUsbByteMs = 0;
 
 void text(int16_t x, int16_t y, const char *value, uint16_t color = TFT_WHITE, uint8_t size = 1)
 {
@@ -125,7 +128,7 @@ void syncUiModel(uint32_t now)
 
 const char *linkState()
 {
-    if (mode == Mode::Bridge) {
+    if (mode == Mode::Bridge || mode == Mode::FlashBridge) {
         return "RAW";
     }
     if (mode == Mode::Recovery) {
@@ -524,7 +527,7 @@ void drawBridge()
     text(4, 67, "Mac USB <-> U184 UART", TFT_WHITE, 1);
     text(4, 84, "Web / CLI config", TFT_WHITE, 1);
     text(4, 116, "Close client first.", TFT_ORANGE, 1);
-    text(4, 132, "Hold A: chat UI", TFT_YELLOW, 1);
+    text(4, 132, mode == Mode::FlashBridge ? "Auto-return after flash" : "Hold A: chat UI", TFT_YELLOW, 1);
     drawFooter("RAW UART ACTIVE", "A hold UI / A+B REC");
 }
 
@@ -544,7 +547,7 @@ void drawUi()
 {
     uiCanvas.fillScreen(TFT_BLACK);
     drawStatusBar();
-    if (mode == Mode::Bridge) {
+    if (mode == Mode::Bridge || mode == Mode::FlashBridge) {
         drawBridge();
     } else if (mode == Mode::Recovery) {
         drawRecovery();
@@ -588,7 +591,18 @@ void enterRawBridge(Mode nextMode)
 {
     mode = nextMode;
     Serial1.begin(kU184Baud, SERIAL_8N1, kU184RxPin, kU184TxPin);
+    flashBridgeLastUsbByteMs = millis();
     displayDirty = true;
+}
+
+void enterRawBridgeFromDebug(Mode nextMode)
+{
+    // Clear completed command because raw mode returns before pollDebugCommand
+    // reaches its common cleanup path.
+    debugCommandLength = 0;
+    Serial.println("[HOST] RAW_BRIDGE_READY");
+    Serial.flush();
+    enterRawBridge(nextMode);
 }
 
 void powerCycleU184()
@@ -608,11 +622,32 @@ void powerCycleU184()
 
 void pumpBridge()
 {
-    for (size_t sent = 0; Serial.available() && sent < kBridgeBurst; ++sent) {
-        Serial1.write(static_cast<uint8_t>(Serial.read()));
+    // Firmware flashing carries arbitrary binary data.  Raw bridge must not
+    // reserve, inspect, delay, or delete any byte from either direction.
+    uint8_t outbound[kBridgeBurst] = {};
+    size_t outboundSize = 0;
+    while (Serial.available() && outboundSize < sizeof(outbound)) {
+        outbound[outboundSize++] = static_cast<uint8_t>(Serial.read());
     }
-    for (size_t sent = 0; Serial1.available() && sent < kBridgeBurst; ++sent) {
-        Serial.write(static_cast<uint8_t>(Serial1.read()));
+    if (outboundSize != 0) {
+        Serial1.write(outbound, outboundSize);
+        flashBridgeLastUsbByteMs = millis();
+    }
+
+    uint8_t inbound[kBridgeBurst] = {};
+    size_t inboundSize = 0;
+    while (Serial1.available() && inboundSize < sizeof(inbound)) {
+        inbound[inboundSize++] = static_cast<uint8_t>(Serial1.read());
+    }
+    if (inboundSize != 0) {
+        Serial.write(inbound, inboundSize);
+    }
+
+    if (mode == Mode::FlashBridge &&
+        static_cast<uint32_t>(millis() - flashBridgeLastUsbByteMs) >= kFlashBridgeIdleExitMs) {
+        Serial.println("[HOST] UI_READY");
+        Serial.flush();
+        enterUiMode();
     }
 }
 
@@ -790,13 +825,17 @@ void pollDebugCommand()
                 u184.applyLockedProfile();
                 break;
             case DebugCommand::EnterBridge:
-                enterRawBridge(Mode::Bridge);
+                enterRawBridgeFromDebug(Mode::Bridge);
+                return;
+            case DebugCommand::EnterFlashBridge:
+                enterRawBridgeFromDebug(Mode::FlashBridge);
                 return;
             case DebugCommand::CycleU184:
                 powerCycleU184();
+                Serial.println("[HOST] U184_POWER_CYCLED");
                 break;
             case DebugCommand::Unknown:
-                Serial.println("[U184] commands: status nodes send apply-profile bridge cycle-u184");
+                Serial.println("[U184] commands: status nodes send apply-profile bridge flash-bridge cycle-u184");
                 break;
             }
             debugCommandLength = 0;
@@ -823,6 +862,8 @@ void setup()
     uiCanvas.createSprite(M5.Display.width(), M5.Display.height());
     uiCanvas.setTextWrap(false, false);
     Serial.begin(115200);
+    Serial1.setRxBufferSize(kU184UartBufferSize);
+    Serial1.setTxBufferSize(kU184UartBufferSize);
 
     // Port C is U184's only accessible reset path in this installation.
     powerCycleU184();

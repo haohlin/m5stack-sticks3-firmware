@@ -4,11 +4,11 @@
 #include <stdint.h>
 #include <string.h>
 
-// U184-CN470 hardware can drive 22 dBm.  Meshtastic's upstream CN470 profile
-// currently accepts 19 dBm, so this is the effective on-air value that an
-// authenticated U184 can persist and report after every reboot.
+// U184-CN470 hardware and current upstream CN profile both allow 22 dBm.
+// This profile is applied through authenticated Meshtastic admin messages and
+// read back after every reboot; no on-device control can alter it.
 constexpr int8_t kU184HardwareMaxTransmitPowerDbm = 22;
-constexpr int8_t kCnRuntimeTransmitPowerDbm = 19;
+constexpr int8_t kCnRuntimeTransmitPowerDbm = kU184HardwareMaxTransmitPowerDbm;
 
 struct CardputerRadioProfile {
     uint8_t region;

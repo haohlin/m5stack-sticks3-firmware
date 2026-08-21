@@ -3,7 +3,16 @@
 
 #include <string.h>
 
-enum class DebugCommand : uint8_t { Status, Nodes, Send, ApplyLockedProfile, EnterBridge, CycleU184, Unknown };
+enum class DebugCommand : uint8_t {
+    Status,
+    Nodes,
+    Send,
+    ApplyLockedProfile,
+    EnterBridge,
+    EnterFlashBridge,
+    CycleU184,
+    Unknown,
+};
 
 inline DebugCommand parseDebugCommand(const char *command)
 {
@@ -24,6 +33,9 @@ inline DebugCommand parseDebugCommand(const char *command)
     }
     if (strcmp(command, "bridge") == 0) {
         return DebugCommand::EnterBridge;
+    }
+    if (strcmp(command, "flash-bridge") == 0) {
+        return DebugCommand::EnterFlashBridge;
     }
     if (strcmp(command, "cycle-u184") == 0) {
         return DebugCommand::CycleU184;
