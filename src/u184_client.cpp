@@ -174,9 +174,9 @@ bool U184Client::sendTextToTarget(const char *text, uint32_t target)
     return sent;
 }
 
-uint8_t U184Client::targetCount() const
+uint8_t U184Client::knownRemoteNodeCount() const
 {
-    uint8_t count = 1; // primary channel
+    uint8_t count = 0;
     for (uint8_t i = 0; i < nodeCount_; ++i) {
         if (!nodes_[i].isMine) {
             ++count;
@@ -201,9 +201,59 @@ bool U184Client::nodeIsActive(const U184Node &node, uint32_t now) const
     return false;
 }
 
-bool U184Client::nodeActive(uint8_t index, uint32_t now) const
+uint8_t U184Client::visibleRemoteNodeCount(uint32_t now) const
 {
-    return index < nodeCount_ && nodeIsActive(nodes_[index], now);
+    uint8_t count = 0;
+    for (uint8_t i = 0; i < nodeCount_ && count < kMaxVisibleRemoteNodes; ++i) {
+        if (nodeIsActive(nodes_[i], now)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+uint8_t U184Client::visibleNodeCount(uint32_t now) const
+{
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (nodes_[i].isMine) {
+            return static_cast<uint8_t>(1 + visibleRemoteNodeCount(now));
+        }
+    }
+    return visibleRemoteNodeCount(now);
+}
+
+const U184Node *U184Client::visibleNode(uint8_t index, uint32_t now) const
+{
+    const U184Node *mine = nullptr;
+    for (uint8_t i = 0; i < nodeCount_; ++i) {
+        if (nodes_[i].isMine) {
+            mine = &nodes_[i];
+            break;
+        }
+    }
+    if (mine != nullptr) {
+        if (index == 0) {
+            return mine;
+        }
+        --index;
+    }
+
+    uint8_t visible = 0;
+    for (uint8_t i = 0; i < nodeCount_ && visible < kMaxVisibleRemoteNodes; ++i) {
+        const U184Node &node = nodes_[i];
+        if (!nodeIsActive(node, now)) {
+            continue;
+        }
+        if (visible++ == index) {
+            return &node;
+        }
+    }
+    return nullptr;
+}
+
+uint8_t U184Client::targetCount(uint32_t now) const
+{
+    return static_cast<uint8_t>(1 + visibleRemoteNodeCount(now));
 }
 
 uint8_t U184Client::activeNodeCount(uint32_t now) const
@@ -217,7 +267,7 @@ uint8_t U184Client::activeNodeCount(uint32_t now) const
     return count;
 }
 
-bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active) const
+bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active, uint32_t now) const
 {
     if (name == nullptr || nameSize == 0) {
         return false;
@@ -230,15 +280,15 @@ bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t na
     }
 
     uint8_t remoteIndex = 1;
-    for (uint8_t i = 0; i < nodeCount_; ++i) {
+    for (uint8_t i = 0; i < nodeCount_ && remoteIndex <= kMaxVisibleRemoteNodes; ++i) {
         const U184Node &node = nodes_[i];
-        if (node.isMine) {
+        if (!nodeIsActive(node, now)) {
             continue;
         }
         if (remoteIndex == index) {
             target = node.nodeNum;
             snprintf(name, nameSize, "%s", node.longName[0] == '\0' ? "Unknown" : node.longName);
-            active = nodeIsActive(node, millis());
+            active = true;
             return true;
         }
         ++remoteIndex;
@@ -246,16 +296,18 @@ bool U184Client::targetAt(uint8_t index, uint32_t &target, char *name, size_t na
     return false;
 }
 
-uint8_t U184Client::targetIndexForNode(uint32_t nodeNum) const
+uint8_t U184Client::targetIndexForNode(uint32_t nodeNum, uint32_t now) const
 {
     uint8_t index = 1;
-    for (uint8_t i = 0; i < nodeCount_; ++i) {
-        if (!nodes_[i].isMine) {
-            if (nodes_[i].nodeNum == nodeNum) {
-                return index;
-            }
-            ++index;
+    for (uint8_t i = 0; i < nodeCount_ && index <= kMaxVisibleRemoteNodes; ++i) {
+        const U184Node &node = nodes_[i];
+        if (!nodeIsActive(node, now)) {
+            continue;
         }
+        if (node.nodeNum == nodeNum) {
+            return index;
+        }
+        ++index;
     }
     return 0;
 }

@@ -39,14 +39,19 @@ class U184Client {
     bool sendTextToTarget(const char *text, uint32_t target);
     bool applyLockedProfile();
 
+    // NodeDB stays complete for diagnostics. The standalone UI exposes only
+    // U184 itself plus ten remote nodes heard during the active one-hour window.
     uint8_t nodeCount() const { return nodeCount_; }
     const U184Node *node(uint8_t index) const { return index < nodeCount_ ? &nodes_[index] : nullptr; }
-    bool nodeActive(uint8_t index, uint32_t now) const;
+    uint8_t knownRemoteNodeCount() const;
+    uint8_t visibleRemoteNodeCount(uint32_t now) const;
+    uint8_t visibleNodeCount(uint32_t now) const;
+    const U184Node *visibleNode(uint8_t index, uint32_t now) const;
     float distanceToMineKm(uint32_t nodeNum) const;
-    uint8_t targetCount() const;
+    uint8_t targetCount(uint32_t now) const;
     uint8_t activeNodeCount(uint32_t now) const;
-    bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active) const;
-    uint8_t targetIndexForNode(uint32_t nodeNum) const;
+    bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active, uint32_t now) const;
+    uint8_t targetIndexForNode(uint32_t nodeNum, uint32_t now) const;
     uint8_t messageCountForTarget(uint32_t target) const { return messages_.countForTarget(target); }
     const MessageRecord *messageForTarget(uint32_t target, uint8_t index) const { return messages_.forTarget(target, index); }
     const MessageRecord *newestMessage() const { return messages_.newest(); }
@@ -81,6 +86,7 @@ class U184Client {
     static constexpr uint32_t kPlausibleEpoch = 1577836800UL;
     static constexpr size_t kFrameBufferSize = 516;
     static constexpr uint8_t kMaxNodes = 24;
+    static constexpr uint8_t kMaxVisibleRemoteNodes = 10;
 
     bool sendToRadio(const meshtastic_ToRadio &toRadio);
     bool sendWantConfig(uint32_t nonce);

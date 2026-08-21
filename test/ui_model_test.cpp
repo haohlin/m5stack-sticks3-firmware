@@ -126,8 +126,17 @@ int main()
 
     assert(model.tapA() == UiAction::None);
     assert(model.page() == UiPage::Mesh);
+    model.setNodeCount(11); // local U184 plus ten active remote nodes
     assert(model.tapB() == UiAction::OpenNodeList);
     assert(model.level() == UiLevel::NodeList);
+    assert(model.nodeIndex() == 0);
+    assert(model.fastScroll() == UiAction::None);
+    assert(model.nodeIndex() == 1);
+    for (uint8_t index = 2; index < 11; ++index) {
+        assert(model.fastScroll() == UiAction::None);
+        assert(model.nodeIndex() == index);
+    }
+    assert(model.fastScroll() == UiAction::None);
     assert(model.nodeIndex() == 0);
     assert(model.fastScroll() == UiAction::None);
     assert(model.nodeIndex() == 1);

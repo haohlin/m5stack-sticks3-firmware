@@ -116,13 +116,13 @@ bool expectedRadioProfile()
 
 bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)
 {
-    return u184.targetAt(uiModel.targetIndex(), target, name, nameSize, active);
+    return u184.targetAt(uiModel.targetIndex(), target, name, nameSize, active, millis());
 }
 
-void syncUiModel()
+void syncUiModel(uint32_t now)
 {
-    uiModel.setTargetCount(u184.targetCount());
-    uiModel.setNodeCount(u184.nodeCount());
+    uiModel.setTargetCount(u184.targetCount(now));
+    uiModel.setNodeCount(u184.visibleNodeCount(now));
     uint32_t target = MessageStore::kPrimaryTarget;
     char name[37] = {};
     bool active = false;
@@ -177,7 +177,7 @@ void drawStatusBar()
     const int32_t battery = M5.Power.getBatteryLevel();
     char value[16] = {};
     snprintf(value, sizeof(value), "%u/%u %s", static_cast<unsigned>(u184.activeNodeCount(millis())),
-             static_cast<unsigned>(u184.targetCount() - 1), linkState());
+             static_cast<unsigned>(u184.knownRemoteNodeCount()), linkState());
     text(kStatusTextX, 2, value, TFT_WHITE, 1);
     drawBattery(uiCanvas.width() - kBatteryWidth, 2, battery);
     line(kStatusBarHeight - 1, TFT_CYAN);
@@ -193,7 +193,8 @@ void drawFooter(const char *left, const char *right)
 
 void drawChatList()
 {
-    const uint8_t count = u184.targetCount();
+    const uint32_t now = millis();
+    const uint8_t count = u184.targetCount(now);
     const uint8_t selected = uiModel.targetIndex();
     const uint8_t first = firstVisibleIndex(selected, count, kChatRows);
 
@@ -209,7 +210,7 @@ void drawChatList()
         uint32_t target = MessageStore::kPrimaryTarget;
         char name[37] = {};
         bool active = false;
-        if (!u184.targetAt(index, target, name, sizeof(name), active)) {
+        if (!u184.targetAt(index, target, name, sizeof(name), active, now)) {
             continue;
         }
         const bool focused = index == selected;
@@ -217,7 +218,7 @@ void drawChatList()
             uiCanvas.fillRoundRect(2, y - 3, uiCanvas.width() - 4, 36, 3, kFocusedRowColor);
         }
         char rowTitle[30] = {};
-        snprintf(rowTitle, sizeof(rowTitle), "%c %s%s", index == 0 ? '#' : '*', name, active ? "" : " (old)");
+        snprintf(rowTitle, sizeof(rowTitle), "%c %s", index == 0 ? '#' : '*', name);
         clippedText(6, y, rowTitle, focused ? TFT_WHITE : TFT_LIGHTGREY, 1, 20);
         const MessageRecord *latest = u184.messageForTarget(target, 0);
         if (latest == nullptr) {
@@ -228,7 +229,7 @@ void drawChatList()
             clippedText(6, y + 12, preview, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1, 20);
         }
         char state[24] = {};
-        snprintf(state, sizeof(state), "%s  %u text%s", index == 0 ? "PRIMARY" : (active ? "ACTIVE" : "CACHED"),
+        snprintf(state, sizeof(state), "%s  %u text%s", index == 0 ? "PRIMARY" : "ACTIVE",
                  static_cast<unsigned>(u184.messageCountForTarget(target)),
                  u184.messageCountForTarget(target) == 1 ? "" : "s");
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
@@ -238,9 +239,10 @@ void drawChatList()
 
 void drawRootChats()
 {
+    const uint32_t now = millis();
     const MessageRecord *latest = u184.newestMessage();
     text(4, 29, "CHATS", TFT_CYAN, 2);
-    text(4, 52, "Primary + all nodes", TFT_LIGHTGREY, 1);
+    text(4, 52, "Primary + active nodes", TFT_LIGHTGREY, 1);
     line(66);
     if (latest == nullptr) {
         text(6, 84, "No messages yet", TFT_YELLOW, 1);
@@ -251,8 +253,8 @@ void drawRootChats()
         wrappedText(6, 94, latest->text, TFT_WHITE, 1, 3);
     }
     char summary[29] = {};
-    snprintf(summary, sizeof(summary), "%u chats  %u active <1h", static_cast<unsigned>(u184.targetCount()),
-             static_cast<unsigned>(u184.activeNodeCount(millis())));
+    snprintf(summary, sizeof(summary), "%u chats  %u active <1h", static_cast<unsigned>(u184.targetCount(now)),
+             static_cast<unsigned>(u184.activeNodeCount(now)));
     text(6, 157, summary, TFT_LIGHTGREY, 1);
     text(6, 176, "B opens scrollable chat list", TFT_DARKGREY, 1);
     drawFooter("A TAB", "B OPEN CHATS / A hold USB");
@@ -260,20 +262,20 @@ void drawRootChats()
 
 void drawRootMesh()
 {
+    const uint32_t now = millis();
     text(4, 29, "MESH", TFT_CYAN, 2);
     line(52);
     text(6, 57, u184.ready() ? "NODES  B opens full list" : "U184 CONNECTING", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
-    const uint8_t previewCount = u184.nodeCount() > 4 ? 4 : u184.nodeCount();
+    const uint8_t visibleCount = u184.visibleNodeCount(now);
+    const uint8_t previewCount = visibleCount > 4 ? 4 : visibleCount;
     for (uint8_t i = 0; i < previewCount; ++i) {
-        const U184Node *node = u184.node(i);
+        const U184Node *node = u184.visibleNode(i, now);
         if (node == nullptr) {
             continue;
         }
-        const bool active = u184.nodeActive(i, millis());
         char row[31] = {};
-        snprintf(row, sizeof(row), "%c %s%s", node->isMine ? '@' : '*', node->longName,
-                 active ? "" : " (old)");
-        clippedText(7, 73 + i * 26, row, active || node->isMine ? TFT_WHITE : TFT_DARKGREY, 1, 20);
+        snprintf(row, sizeof(row), "%c %s", node->isMine ? '@' : '*', node->longName);
+        clippedText(7, 73 + i * 26, row, TFT_WHITE, 1, 20);
         if (i + 1 < previewCount) {
             line(88 + i * 26, TFT_DARKGREY);
         }
@@ -341,13 +343,13 @@ void hardwareName(meshtastic_HardwareModel hardware, char *output, size_t output
 
 void drawNodeList()
 {
-    const uint8_t count = u184.nodeCount();
+    const uint32_t now = millis();
+    const uint8_t count = u184.visibleNodeCount(now);
     const uint8_t selected = uiModel.nodeIndex();
     const uint8_t first = firstVisibleIndex(selected, count, kChatRows);
 
     char title[22] = {};
-    snprintf(title, sizeof(title), "N:%u  A:%u (<1h)", static_cast<unsigned>(count),
-             static_cast<unsigned>(u184.activeNodeCount(millis())));
+    snprintf(title, sizeof(title), "REMOTE %u/10", static_cast<unsigned>(u184.visibleRemoteNodeCount(now)));
     text(4, 28, title, TFT_CYAN, 1);
     text(4, 40, "ACTIVE = heard within 1h", TFT_DARKGREY, 1);
     line(51);
@@ -357,19 +359,18 @@ void drawNodeList()
     }
     for (uint8_t row = 0; row < kChatRows && first + row < count; ++row) {
         const uint8_t index = first + row;
-        const U184Node *node = u184.node(index);
+        const U184Node *node = u184.visibleNode(index, now);
         if (node == nullptr) {
             continue;
         }
         const int16_t y = 57 + row * 39;
         const bool focused = index == selected;
-        const bool active = u184.nodeActive(index, millis());
         if (focused) {
             uiCanvas.fillRoundRect(2, y - 3, uiCanvas.width() - 4, 36, 3, kFocusedRowColor);
         }
         char titleLine[30] = {};
         snprintf(titleLine, sizeof(titleLine), "%c %s", node->isMine ? '@' : '*', node->longName);
-        clippedText(6, y, titleLine, focused ? TFT_WHITE : (active || node->isMine ? TFT_LIGHTGREY : TFT_DARKGREY), 1, 20);
+        clippedText(6, y, titleLine, focused ? TFT_WHITE : TFT_LIGHTGREY, 1, 20);
         char hardware[18] = {};
         hardwareName(node->hardwareModel, hardware, sizeof(hardware));
         char detail[31] = {};
@@ -378,10 +379,8 @@ void drawNodeList()
         char state[28] = {};
         if (node->isMine) {
             snprintf(state, sizeof(state), "THIS U184");
-        } else if (active) {
-            snprintf(state, sizeof(state), "ACTIVE  SNR %.1f", static_cast<double>(node->snr));
         } else {
-            snprintf(state, sizeof(state), "CACHED / >1h");
+            snprintf(state, sizeof(state), "ACTIVE  SNR %.1f", static_cast<double>(node->snr));
         }
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
     }
@@ -390,7 +389,7 @@ void drawNodeList()
 
 void drawNodeDetails()
 {
-    const U184Node *node = u184.node(uiModel.nodeIndex());
+    const U184Node *node = u184.visibleNode(uiModel.nodeIndex(), millis());
     if (node == nullptr) {
         text(4, 29, "NODE INFO", TFT_CYAN, 2);
         text(6, 67, "No selected node", TFT_YELLOW, 1);
@@ -418,9 +417,8 @@ void drawNodeDetails()
         snprintf(hops, sizeof(hops), "Hops: %u", static_cast<unsigned>(node->hopsAway));
         text(5, 100, hops, TFT_LIGHTGREY, 1);
     }
-    const bool active = u184.nodeActive(uiModel.nodeIndex(), millis());
-    text(5, 114, active ? "Active: heard within 1 hour" : "Active: not heard in 1 hour",
-         active ? TFT_GREEN : TFT_DARKGREY, 1);
+    text(5, 114, node->isMine ? "This U184" : "Active: heard within 1 hour",
+         node->isMine ? TFT_LIGHTGREY : TFT_GREEN, 1);
     if (node->hasPosition) {
         char position[31] = {};
         snprintf(position, sizeof(position), "Pos %.4f, %.4f", static_cast<double>(node->latitudeI) / 10000000.0,
@@ -637,9 +635,10 @@ void execute(UiAction action)
         // Mesh node detail opens a direct conversation for selected remote;
         // own-node detail intentionally maps to primary channel instead.
         if (uiModel.page() == UiPage::Mesh) {
-            const U184Node *node = u184.node(uiModel.nodeIndex());
-            uiModel.setTargetIndex(node != nullptr && !node->isMine ? u184.targetIndexForNode(node->nodeNum) : 0);
-            syncUiModel();
+            const uint32_t now = millis();
+            const U184Node *node = u184.visibleNode(uiModel.nodeIndex(), now);
+            uiModel.setTargetIndex(node != nullptr && !node->isMine ? u184.targetIndexForNode(node->nodeNum, now) : 0);
+            syncUiModel(now);
         }
         unreadMessages = 0;
         break;
@@ -851,7 +850,7 @@ void loop()
             M5.Speaker.tone(1760, 90);
             displayDirty = true;
         }
-        syncUiModel();
+        syncUiModel(now);
         if (u184.ready() != lastReadyState) {
             lastReadyState = u184.ready();
             displayDirty = true;

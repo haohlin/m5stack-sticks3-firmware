@@ -32,9 +32,9 @@ Boot opens portrait standalone mode. It power-cycles U184 Port C, performs Mesht
 
 The 135×240 vertical UI is a black-box messenger. Its 14-pixel persistent top bar shows a bell, active/known remote-node count, U184 link state, and battery icon. Incoming text is rendered immediately, plays a short low-volume speaker chime, and lights the bell until a conversation is opened.
 
-Node discovery is automatic: one snapshot after boot, then background snapshots every 30 seconds. A snapshot is staged off-screen and only changes the display after its complete node database differs. There is no normal-UI refresh action.
+Node discovery is automatic: one snapshot after boot, then background snapshots every 30 seconds. A snapshot is staged off-screen and only changes the display after its complete node database differs. Node and chat lists show U184 plus at most ten remote nodes heard during the last hour; older cached NodeDB records stay available only through USB diagnostics. There is no normal-UI refresh action.
 
-Short A cycles root tabs: `Chats → Mesh → Radio`. Root Chats gives a current-message summary; B opens one scrollable chat list. That list puts the primary channel first and every remote node below it. Each row shows its newest text preview and activity state. This avoids a separate node/channel navigation maze.
+Short A cycles root tabs: `Chats → Mesh → Radio`. Root Chats gives a current-message summary; B opens one scrollable chat list. That list puts the primary channel first and up to ten recent remote nodes below it. Each row shows its newest text preview. This avoids a separate node/channel navigation maze.
 
 | View | A tap | B tap | A hold | B hold |
 | --- | --- | --- | --- | --- |
