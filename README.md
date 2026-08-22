@@ -9,7 +9,7 @@
 flowchart LR
     mac[Mac development host] -->|USB CDC| stick[M5StickS3<br/>portrait host UI]
     stick -->|Port C UART, 115200 8N1| u184[U184 / RAK3172-E<br/>Meshtastic node]
-    u184 <-->|LoRa 478.875 MHz| mesh[Meshtastic peers]
+    u184 <-->|LoRa configured on U184| mesh[Meshtastic peers]
     phone[Meshtastic phone app] <-->|Bluetooth / local node| mesh
 ```
 
@@ -32,23 +32,30 @@ git clone --recurse-submodules https://github.com/haohlin/m5stack-sticks3-firmwa
 cd m5stack-sticks3-firmware
 tools/test-ui.sh
 tools/build-stick.sh
-tools/flash-stick.sh /dev/cu.usbmodemXXXX
-tools/verify-u184.sh /dev/cu.usbmodemXXXX --power-cycle
+# First perform the physical-cable/display confirmation described in
+# skills/m5stack-sticks3-u184-meshtastic/references/device-identity-gate.md.
+tools/verify-device-identity.py --inspect-port --port /dev/cu.usbmodemXXXX
+# After that confirmation is recorded in the private registry:
+tools/flash-stick.sh <accepted-stick-port>
+tools/verify-u184.sh <accepted-stick-port> --power-cycle
 ```
 
-Use `tools/deploy-u184.sh /dev/cu.usbmodemXXXX` only to deliberately build and
-flash U184 firmware through StickS3. It uses RAK's official sender; it is not a
-custom YMODEM implementation.
+Use `tools/deploy-u184.sh <accepted-stick-port>` only to deliberately build and
+flash U184 firmware through StickS3. Every hardware wrapper rejects an
+unregistered or mismatched physical device before opening its port. It uses
+RAK's official sender; it is not a custom YMODEM implementation.
 
 ## Device experience
 
 - Persistent compact status bar: battery, connection, active/known node count,
   unread-text bell.
-- Portrait chats, node list/details, and radio profile; no refresh flicker.
+- Portrait chats, node list/details, and live U184 radio state; no refresh flicker.
 - A: root tabs/enter. B: contextual scroll/action. Hold A: return. Hold B:
   fast scroll. See [`meshtastic/README.md`](meshtastic/README.md).
-- Fixed radio profile: CN code `4`, LongFast, `478.875 MHz`, configured
-  `22 dBm`, RX boost, hops `7`, `mesh-HZW` primary channel.
+- U184 owns radio/channel/MQTT configuration. Web Serial or CLI changes persist
+  in U184 storage; StickS3 reads and displays them without rewriting defaults.
+- `restore-cn470-defaults` is an explicit developer recovery command, never a
+  boot or reconnect action.
 
 ## Source provenance
 

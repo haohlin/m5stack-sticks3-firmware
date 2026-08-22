@@ -2,6 +2,7 @@
 #include "channel_diagnostics.h"
 #include "debug_command.h"
 #include "device_settings.h"
+#include "favorite_nodes.h"
 #include "message_store.h"
 #include "node_display_name.h"
 #include "notification_tones.h"
@@ -27,6 +28,29 @@ int main()
     assert(strcmp(nodeDisplayName, "0e64") == 0);
     describeNodeDisplayName(nullptr, "", nodeDisplayName, sizeof(nodeDisplayName));
     assert(strcmp(nodeDisplayName, "Unknown node") == 0);
+
+    // Removing a node from U184's one-hour active view must not remove the
+    // user's saved favourite or the last resolved Meshtastic name.
+    FavoriteNodes favourites;
+    assert(favourites.count() == 0);
+    assert(favourites.add(0x35362f79, "Meshtastic 2f79", "2f79"));
+    assert(favourites.count() == 1);
+    assert(favourites.contains(0x35362f79));
+    const FavoriteNode *favourite = favourites.at(0);
+    assert(favourite != nullptr);
+    assert(strcmp(favourite->longName, "Meshtastic 2f79") == 0);
+    assert(strcmp(favourite->shortName, "2f79") == 0);
+    assert(favourites.add(0x35362f79, "Workshop relay", "RLY"));
+    assert(favourites.count() == 1);
+    favourite = favourites.at(0);
+    assert(strcmp(favourite->longName, "Workshop relay") == 0);
+    assert(strcmp(favourite->shortName, "RLY") == 0);
+    assert(favourites.remove(0x35362f79));
+    assert(!favourites.contains(0x35362f79));
+    for (uint32_t node = 1; node <= FavoriteNodes::kMaxNodes; ++node) {
+        assert(favourites.add(node, "Saved node", "NODE"));
+    }
+    assert(!favourites.add(FavoriteNodes::kMaxNodes + 1, "Overflow", "FULL"));
 
     MessageStore messages;
     messages.addIncoming(0x75ee0e64, MessageStore::kPrimaryTarget, "channel hello", 10);
@@ -55,16 +79,11 @@ int main()
     assert(profile.hopLimit == 7);
     assert(profile.primaryChannelName[0] == 'm');
     assert(profile.primaryChannelPsk == 1);
-    const uint8_t defaultPsk[] = {1};
-    const uint8_t wrongPsk[] = {2};
-    assert(lockedPrimaryChannelMatches("mesh-HZW", defaultPsk, sizeof(defaultPsk)));
-    assert(!lockedPrimaryChannelMatches("mesh-hzw", defaultPsk, sizeof(defaultPsk)));
-    assert(!lockedPrimaryChannelMatches("mesh-HZW", wrongPsk, sizeof(wrongPsk)));
-
     assert(parseDebugCommand("status") == DebugCommand::Status);
     assert(parseDebugCommand("nodes") == DebugCommand::Nodes);
     assert(parseDebugCommand("send") == DebugCommand::Send);
-    assert(parseDebugCommand("apply-profile") == DebugCommand::ApplyLockedProfile);
+    assert(parseDebugCommand("restore-cn470-defaults") == DebugCommand::RestoreCn470Defaults);
+    assert(parseDebugCommand("apply-profile") == DebugCommand::Unknown);
     assert(parseDebugCommand("bridge") == DebugCommand::EnterBridge);
     assert(parseDebugCommand("flash-bridge") == DebugCommand::EnterFlashBridge);
     assert(parseDebugCommand("cycle-u184") == DebugCommand::CycleU184);
@@ -205,6 +224,7 @@ int main()
     assert(model.nodeIndex() == 1);
     assert(model.tapA() == UiAction::OpenNodeDetails);
     assert(model.level() == UiLevel::NodeDetails);
+    assert(model.tapB() == UiAction::ToggleFavorite);
     assert(model.tapA() == UiAction::OpenConversation);
     assert(model.level() == UiLevel::Conversation);
     assert(model.holdA() == UiAction::None);

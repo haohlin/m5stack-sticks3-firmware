@@ -16,5 +16,6 @@ if [ -n "$(git -C "$project_root" status --porcelain)" ]; then
 fi
 
 "$project_root/tools/test-ui.sh"
+python3 "$project_root/meshtastic-firmware/tools/test_u184_runtime_verify.py"
 "$project_root/tools/build-stick.sh"
 printf 'STICKS3_RELEASE_CHECK_OK version=%s\n' "$version"

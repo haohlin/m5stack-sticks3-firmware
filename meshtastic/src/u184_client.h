@@ -3,6 +3,7 @@
 
 #include <Meshtastic.h>
 
+#include "favorite_nodes.h"
 #include "message_store.h"
 #include "meshtastic/admin.pb.h"
 
@@ -25,6 +26,8 @@ struct U184Node {
     uint8_t batteryLevel = 0;
     float voltage = 0.0f;
     bool isMine = false;
+    bool favorite = false;
+    bool staleFavorite = false;
 };
 
 class U184Client {
@@ -37,11 +40,11 @@ class U184Client {
     bool requestNodes();
     bool sendText(const char *text);
     bool sendTextToTarget(const char *text, uint32_t target);
-    bool applyLockedProfile();
-    bool lockedProfileMatches() const;
+    // Writes CN470 defaults only after an explicit developer-console request.
+    bool restoreCn470Defaults();
 
-    // NodeDB stays complete for diagnostics. The standalone UI exposes only
-    // U184 itself plus ten remote nodes heard during the active one-hour window.
+    // NodeDB stays complete for diagnostics. The standalone UI exposes U184,
+    // saved favourite nodes, then active remote nodes, with ten remote rows.
     uint8_t nodeCount() const { return nodeCount_; }
     const U184Node *node(uint8_t index) const { return index < nodeCount_ ? &nodes_[index] : nullptr; }
     uint8_t knownRemoteNodeCount() const;
@@ -51,6 +54,11 @@ class U184Client {
     float distanceToMineKm(uint32_t nodeNum) const;
     uint8_t targetCount(uint32_t now) const;
     uint8_t activeNodeCount(uint32_t now) const;
+    bool isNodeActive(const U184Node &node, uint32_t now) const { return nodeIsActive(node, now); }
+    void setFavoriteNodes(const FavoriteNodes &favorites);
+    const FavoriteNodes &favoriteNodes() const { return favorites_; }
+    bool toggleFavorite(const U184Node &node);
+    bool takeFavoriteNodesChanged();
     void nodeDisplayName(uint32_t nodeNum, char *name, size_t nameSize) const;
     bool targetAt(uint8_t index, uint32_t &target, char *name, size_t nameSize, bool &active, uint32_t now) const;
     uint8_t targetIndexForNode(uint32_t nodeNum, uint32_t now) const;
@@ -68,7 +76,6 @@ class U184Client {
     const char *primaryChannelName() const { return primaryChannelName_; }
     const char *primaryPskFingerprint() const { return primaryPskFingerprint_; }
     uint8_t primaryPskLength() const { return primaryPskLength_; }
-    bool primaryChannelMatchesLockedProfile() const { return primaryChannelMatchesLockedProfile_; }
     bool metadataKnown() const { return metadataKnown_; }
     const char *firmwareVersion() const { return firmwareVersion_; }
     meshtastic_HardwareModel hardwareModel() const { return hardwareModel_; }
@@ -86,19 +93,17 @@ class U184Client {
     static constexpr uint32_t kNodesNonce = 69421;
     static constexpr uint32_t kHeartbeatIntervalMs = 60000;
     static constexpr uint32_t kConfigRetryDelayMs = 1200;
-    static constexpr uint32_t kProfileRetryDelayMs = 3000;
     static constexpr uint32_t kActiveWindowMs = 60UL * 60UL * 1000UL;
     static constexpr uint32_t kPlausibleEpoch = 1577836800UL;
     static constexpr size_t kFrameBufferSize = 516;
     static constexpr uint8_t kMaxNodes = 24;
-    static constexpr uint8_t kMaxVisibleRemoteNodes = 10;
+    static constexpr uint8_t kMaxVisibleRemoteNodes = FavoriteNodes::kMaxNodes;
 
     bool sendToRadio(const meshtastic_ToRadio &toRadio);
     bool sendWantConfig(uint32_t nonce);
     bool sendHeartbeat(uint32_t now);
     bool sendAdmin(const meshtastic_AdminMessage &admin, bool wantResponse = true);
     bool requestSession();
-    void reconcileLockedProfile(uint32_t now);
     void consumeFrame(uint32_t now, const uint8_t *payload, size_t length);
     void consumePacket(uint32_t now, const meshtastic_MeshPacket &packet);
     void consumeAdmin(uint32_t now, const meshtastic_Data_payload_t &payload);
@@ -109,6 +114,9 @@ class U184Client {
     void updateNodeIdentity(uint32_t nodeNum, const meshtastic_User &user, uint32_t now);
     void markNodeLive(uint32_t nodeNum, uint32_t now);
     bool nodeIsActive(const U184Node &node, uint32_t now) const;
+    const U184Node *visibleRemoteNode(uint8_t index, uint32_t now) const;
+    const U184Node *nodeForNumber(uint32_t nodeNum) const;
+    void refreshFavoriteNodes(bool rememberResolvedNames);
 
     Handshake handshake_ = Handshake::Idle;
     uint32_t handshakeDeadlineMs_ = 0;
@@ -118,20 +126,20 @@ class U184Client {
     U184Node nodes_[kMaxNodes] = {};
     uint8_t nodeCount_ = 0;
     U184Node stagedNodes_[kMaxNodes] = {};
+    U184Node staleFavoriteNodes_[kMaxVisibleRemoteNodes] = {};
     uint8_t stagedNodeCount_ = 0;
     bool nodeRefreshInProgress_ = false;
     uint32_t nodeRevision_ = 0;
+    FavoriteNodes favorites_;
+    bool favoriteNodesChanged_ = false;
     bool initialNodeRefreshPending_ = false;
     uint32_t lastHeartbeatMs_ = 0;
-    bool profileReconciliationPending_ = true;
-    uint32_t profileRetryAtMs_ = 0;
     meshtastic_Config_LoRaConfig lora_ = meshtastic_Config_LoRaConfig_init_default;
     bool configKnown_ = false;
     bool channelKnown_ = false;
     char primaryChannelName_[13] = "unknown";
     char primaryPskFingerprint_[9] = "--------";
     uint8_t primaryPskLength_ = 0;
-    bool primaryChannelMatchesLockedProfile_ = false;
     bool metadataKnown_ = false;
     char firmwareVersion_[18] = "unknown";
     meshtastic_HardwareModel hardwareModel_ = _meshtastic_HardwareModel_MIN;

@@ -115,6 +115,31 @@ void saveDeviceSettings()
     preferences.end();
 }
 
+void loadFavoriteNodes()
+{
+    FavoriteNodes stored;
+    Preferences preferences;
+    if (preferences.begin(kSettingsNamespace, true)) {
+        if (preferences.getBytesLength("favnodes") == FavoriteNodes::storageSize()) {
+            preferences.getBytes("favnodes", &stored, FavoriteNodes::storageSize());
+            stored.normalize();
+        }
+        preferences.end();
+    }
+    u184.setFavoriteNodes(stored);
+}
+
+void saveFavoriteNodes()
+{
+    Preferences preferences;
+    if (!preferences.begin(kSettingsNamespace, false)) {
+        return;
+    }
+    const FavoriteNodes &stored = u184.favoriteNodes();
+    preferences.putBytes("favnodes", &stored, FavoriteNodes::storageSize());
+    preferences.end();
+}
+
 void textWithin(int16_t x, int16_t y, const char *value, uint16_t color, uint8_t size, int16_t right,
                 bool emphasized = false)
 {
@@ -191,11 +216,6 @@ void wrappedText(int16_t x, int16_t y, const char *value, uint16_t color, uint8_
         textWithin(x, y + row * lineHeight, chunk, color, size, uiCanvas.width() - 7, emphasized);
         cursor += count;
     }
-}
-
-bool expectedRadioProfile()
-{
-    return u184.lockedProfileMatches();
 }
 
 bool selectedTarget(uint32_t &target, char *name, size_t nameSize, bool &active)
@@ -349,7 +369,7 @@ void drawChatList()
             clippedText(6, y + 12, preview, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1, 20);
         }
         char state[24] = {};
-        snprintf(state, sizeof(state), "%s  %u text%s", index == 0 ? "PRIMARY" : "ACTIVE",
+        snprintf(state, sizeof(state), "%s  %u text%s", index == 0 ? "PRIMARY" : (active ? "ACTIVE" : "SAVED"),
                  static_cast<unsigned>(u184.messageCountForTarget(target)),
                  u184.messageCountForTarget(target) == 1 ? "" : "s");
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
@@ -362,7 +382,7 @@ void drawRootChats()
     const uint32_t now = millis();
     const MessageRecord *latest = u184.newestMessage();
     text(4, 29, "CHATS", TFT_CYAN, 2);
-    text(4, 52, "Primary + active nodes", TFT_LIGHTGREY, 1);
+    text(4, 52, "Primary + saved nodes", TFT_LIGHTGREY, 1);
     line(66);
     if (latest == nullptr) {
         text(6, 84, "No messages yet", TFT_YELLOW, 1);
@@ -394,8 +414,8 @@ void drawRootMesh()
             continue;
         }
         char row[31] = {};
-        snprintf(row, sizeof(row), "%c %s", node->isMine ? '@' : '*', node->longName);
-        clippedText(7, 73 + i * 26, row, TFT_WHITE, 1, 20);
+        snprintf(row, sizeof(row), "%c %s", node->isMine ? '@' : (node->favorite ? 'F' : '*'), node->longName);
+        clippedText(7, 73 + i * 26, row, node->favorite ? TFT_ORANGE : TFT_WHITE, 1, 20);
         if (i + 1 < previewCount) {
             line(88 + i * 26, TFT_DARKGREY);
         }
@@ -469,9 +489,10 @@ void drawNodeList()
     const uint8_t first = firstVisibleIndex(selected, count, kChatRows);
 
     char title[22] = {};
-    snprintf(title, sizeof(title), "REMOTE %u/10", static_cast<unsigned>(u184.visibleRemoteNodeCount(now)));
+    snprintf(title, sizeof(title), "NODES %u  FAV %u", static_cast<unsigned>(u184.visibleRemoteNodeCount(now)),
+             static_cast<unsigned>(u184.favoriteNodes().count()));
     text(4, 28, title, TFT_CYAN, 1);
-    text(4, 40, "ACTIVE = heard within 1h", TFT_DARKGREY, 1);
+    text(4, 40, "FAV saved; active <1h", TFT_DARKGREY, 1);
     line(51);
 
     if (count == 0) {
@@ -489,8 +510,9 @@ void drawNodeList()
             uiCanvas.fillRoundRect(2, y - 3, uiCanvas.width() - 4, 36, 3, kFocusedRowColor);
         }
         char titleLine[30] = {};
-        snprintf(titleLine, sizeof(titleLine), "%c %s", node->isMine ? '@' : '*', node->longName);
-        clippedText(6, y, titleLine, focused ? TFT_WHITE : TFT_LIGHTGREY, 1, 20);
+        snprintf(titleLine, sizeof(titleLine), "%c %s", node->isMine ? '@' : (node->favorite ? 'F' : '*'), node->longName);
+        const uint16_t titleColor = focused ? TFT_WHITE : (node->favorite ? TFT_ORANGE : TFT_LIGHTGREY);
+        clippedText(6, y, titleLine, titleColor, 1, 20);
         char hardware[18] = {};
         hardwareName(node->hardwareModel, hardware, sizeof(hardware));
         char detail[31] = {};
@@ -499,8 +521,11 @@ void drawNodeList()
         char state[28] = {};
         if (node->isMine) {
             snprintf(state, sizeof(state), "THIS U184");
+        } else if (node->favorite && !u184.isNodeActive(*node, now)) {
+            snprintf(state, sizeof(state), "FAVORITE OFFLINE");
         } else {
-            snprintf(state, sizeof(state), "ACTIVE  SNR %.1f", static_cast<double>(node->snr));
+            snprintf(state, sizeof(state), "%s  SNR %.1f", node->favorite ? "FAVORITE" : "ACTIVE",
+                     static_cast<double>(node->snr));
         }
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
     }
@@ -522,7 +547,8 @@ void drawNodeDetails()
     text(4, 28, "NODE INFO", TFT_CYAN, 1);
     clippedText(4, 40, node->longName, TFT_WHITE, 1, 20);
     line(51);
-    text(5, 58, node->isMine ? "THIS U184" : "REMOTE NODE", TFT_LIGHTGREY, 1);
+    const bool active = u184.isNodeActive(*node, millis());
+    text(5, 58, node->isMine ? "THIS U184" : (node->favorite ? "FAVORITE NODE" : "REMOTE NODE"), TFT_LIGHTGREY, 1);
     char type[31] = {};
     snprintf(type, sizeof(type), "%s / %s", hardware, roleName(node->role));
     clippedText(5, 72, type, TFT_WHITE, 1, 20);
@@ -535,8 +561,8 @@ void drawNodeDetails()
         snprintf(hops, sizeof(hops), "Hops: %u", static_cast<unsigned>(node->hopsAway));
         text(5, 100, hops, TFT_LIGHTGREY, 1);
     }
-    text(5, 114, node->isMine ? "This U184" : "Active: heard within 1 hour",
-         node->isMine ? TFT_LIGHTGREY : TFT_GREEN, 1);
+    text(5, 114, node->isMine ? "This U184" : (active ? "Active: heard within 1 hour" : "Favorite: saved offline"),
+         node->isMine ? TFT_LIGHTGREY : (active ? TFT_GREEN : TFT_ORANGE), 1);
     if (node->hasPosition) {
         char position[31] = {};
         snprintf(position, sizeof(position), "Pos %.4f, %.4f", static_cast<double>(node->latitudeI) / 10000000.0,
@@ -559,7 +585,8 @@ void drawNodeDetails()
                  static_cast<double>(node->voltage));
         text(5, 156, power, TFT_LIGHTGREY, 1);
     }
-    drawFooter(node->isMine ? "A PRIMARY CHAT" : "A OPEN CHAT", "A hold BACK");
+    drawFooter(node->isMine ? "A PRIMARY CHAT" : "A OPEN CHAT",
+               node->isMine ? "A hold BACK" : (node->favorite ? "A hold BACK / B UNFAV" : "A hold BACK / B FAV"));
 }
 
 void drawMessageBubble(int16_t y, const MessageRecord &message)
@@ -629,18 +656,32 @@ void drawReplyComposer()
 
 void drawRadio()
 {
-    const CardputerRadioProfile profile = cardputerRadioProfile();
-    text(4, 29, "LOCKED RADIO", TFT_CYAN, 1);
+    text(4, 29, "U184 RADIO", TFT_CYAN, 1);
     line(43);
-    text(4, 59, "CN470  478.875 MHz", TFT_WHITE, 1);
-    char value[28] = {};
-    snprintf(value, sizeof(value), "%d dBm  LongFast", static_cast<int>(profile.transmitPowerDbm));
+    if (!u184.configKnown()) {
+        text(4, 59, "Waiting for U184 config", TFT_YELLOW, 1);
+        text(4, 113, "Configure: USB bridge", TFT_LIGHTGREY, 1);
+        text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
+        drawFooter("A TAB  B SETUP", "U184 owns radio config");
+        return;
+    }
+
+    const auto &lora = u184.lora();
+    char value[30] = {};
+    snprintf(value, sizeof(value), "R%u CH%u  %.3f MHz", static_cast<unsigned>(lora.region),
+             static_cast<unsigned>(lora.channel_num), static_cast<double>(lora.override_frequency));
+    text(4, 59, value, TFT_WHITE, 1);
+    snprintf(value, sizeof(value), "%d dBm  preset %u", static_cast<int>(lora.tx_power),
+             static_cast<unsigned>(lora.modem_preset));
     text(4, 74, value, TFT_WHITE, 1);
-    text(4, 89, "mesh-HZW primary", TFT_WHITE, 1);
-    text(4, 113, expectedRadioProfile() ? "Profile active" : "Change only by USB",
-         expectedRadioProfile() ? TFT_GREEN : TFT_YELLOW, 1);
+    snprintf(value, sizeof(value), "RX %s  HOPS %u", lora.sx126x_rx_boosted_gain ? "BOOST" : "NORMAL",
+             static_cast<unsigned>(lora.hop_limit));
+    text(4, 89, value, TFT_WHITE, 1);
+    snprintf(value, sizeof(value), "PRIMARY %s", u184.primaryChannelName());
+    clippedText(4, 113, value, TFT_GREEN, 1, 20);
+    text(4, 128, "Change: USB bridge/WebUI", TFT_LIGHTGREY, 1);
     text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
-    drawFooter("A TAB  B SETUP", "Profile: USB / A+B REC");
+    drawFooter("A TAB  B SETUP", "U184 owns radio config");
 }
 
 void drawSetupRow(int16_t y, uint8_t index, const char *label, const char *value)
@@ -812,6 +853,14 @@ void execute(UiAction action)
     case UiAction::OpenNodeList:
     case UiAction::OpenNodeDetails:
         break;
+    case UiAction::ToggleFavorite: {
+        const U184Node *node = u184.visibleNode(uiModel.nodeIndex(), millis());
+        if (node != nullptr && u184.toggleFavorite(*node)) {
+            saveFavoriteNodes();
+            syncUiModel(millis());
+        }
+        break;
+    }
     case UiAction::OpenConversation: {
         // Mesh node detail opens a direct conversation for selected remote;
         // own-node detail intentionally maps to primary channel instead.
@@ -932,9 +981,10 @@ void printDebugStatus()
     Serial.printf("[HOST] page=%u level=%u unread=%u battery=%d link=%s\n", static_cast<unsigned>(uiModel.page()),
                   static_cast<unsigned>(uiModel.level()), static_cast<unsigned>(unreadMessages),
                   static_cast<int>(M5.Power.getBatteryLevel()), linkState());
-    Serial.printf("[U184] status=%s ready=%u nodes=%u locked=%u lora=%u/%u preset=%u freq=%.3f tx=%d rxboost=%u hops=%u\n",
+    Serial.printf("[U184] status=%s ready=%u nodes=%u config=%u channel=%u lora=%u/%u preset=%u freq=%.3f tx=%d rxboost=%u hops=%u\n",
                   u184.lastStatus(), static_cast<unsigned>(u184.ready()), static_cast<unsigned>(u184.nodeCount()),
-                  static_cast<unsigned>(expectedRadioProfile()), static_cast<unsigned>(lora.region),
+                  static_cast<unsigned>(u184.configKnown()), static_cast<unsigned>(u184.channelKnown()),
+                  static_cast<unsigned>(lora.region),
                   static_cast<unsigned>(lora.channel_num), static_cast<unsigned>(lora.modem_preset),
                   static_cast<double>(lora.override_frequency), static_cast<int>(lora.tx_power),
                   static_cast<unsigned>(lora.sx126x_rx_boosted_gain), static_cast<unsigned>(lora.hop_limit));
@@ -979,8 +1029,8 @@ void pollDebugCommand()
             case DebugCommand::Send:
                 u184.sendText("U184 link check");
                 break;
-            case DebugCommand::ApplyLockedProfile:
-                u184.applyLockedProfile();
+            case DebugCommand::RestoreCn470Defaults:
+                u184.restoreCn470Defaults();
                 break;
             case DebugCommand::EnterBridge:
                 enterRawBridgeFromDebug(Mode::Bridge);
@@ -993,7 +1043,7 @@ void pollDebugCommand()
                 Serial.println("[HOST] U184_POWER_CYCLED");
                 break;
             case DebugCommand::Unknown:
-                Serial.println("[U184] commands: status nodes send apply-profile bridge flash-bridge cycle-u184");
+                Serial.println("[U184] commands: status nodes send restore-cn470-defaults bridge flash-bridge cycle-u184");
                 break;
             }
             debugCommandLength = 0;
@@ -1017,6 +1067,7 @@ void setup()
     M5.Speaker.setVolume(64);
     M5.Display.setRotation(0);
     loadDeviceSettings();
+    loadFavoriteNodes();
     uiCanvas.setColorDepth(16);
     uiCanvas.createSprite(M5.Display.width(), M5.Display.height());
     uiCanvas.setTextWrap(false, false);
@@ -1077,6 +1128,9 @@ void loop()
         if (u184.nodeRevision() != lastNodeRevision) {
             lastNodeRevision = u184.nodeRevision();
             displayDirty = true;
+        }
+        if (u184.takeFavoriteNodesChanged()) {
+            saveFavoriteNodes();
         }
         if (u184.refreshingNodes()) {
             // Start next periodic refresh 30 seconds after this snapshot has

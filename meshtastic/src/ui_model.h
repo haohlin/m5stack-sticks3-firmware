@@ -18,6 +18,7 @@ enum class UiAction : uint8_t {
     OpenConversation,
     OpenReplyComposer,
     SendSelectedTemplate,
+    ToggleFavorite,
     OpenSetup,
     AdjustSetupSetting,
     OpenUsbBridge,
@@ -128,6 +129,8 @@ class UiModel {
         }
         if (level_ == UiLevel::ChatList) {
             targetIndex_ = static_cast<uint8_t>((targetIndex_ + 1) % targetCount_);
+        } else if (level_ == UiLevel::NodeDetails) {
+            return UiAction::ToggleFavorite;
         } else if (level_ == UiLevel::Conversation && selectedMessageCount_ > 0) {
             messageIndex_ = static_cast<uint8_t>((messageIndex_ + 1) % selectedMessageCount_);
         } else if (level_ == UiLevel::ReplyComposer) {

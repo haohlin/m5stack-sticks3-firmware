@@ -7,7 +7,7 @@ enum class DebugCommand : uint8_t {
     Status,
     Nodes,
     Send,
-    ApplyLockedProfile,
+    RestoreCn470Defaults,
     EnterBridge,
     EnterFlashBridge,
     CycleU184,
@@ -28,8 +28,8 @@ inline DebugCommand parseDebugCommand(const char *command)
     if (strcmp(command, "send") == 0) {
         return DebugCommand::Send;
     }
-    if (strcmp(command, "apply-profile") == 0) {
-        return DebugCommand::ApplyLockedProfile;
+    if (strcmp(command, "restore-cn470-defaults") == 0) {
+        return DebugCommand::RestoreCn470Defaults;
     }
     if (strcmp(command, "bridge") == 0) {
         return DebugCommand::EnterBridge;
