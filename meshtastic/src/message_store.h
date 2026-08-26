@@ -4,6 +4,8 @@
 #include <stdio.h>
 
 struct MessageRecord {
+    uint32_t packetId = 0;
+    uint32_t origin = 0;
     uint32_t target = 0;
     uint32_t peer = 0;
     uint32_t receivedAtMs = 0;
@@ -17,14 +19,15 @@ class MessageStore {
 
     uint8_t count() const { return count_; }
 
-    void addIncoming(uint32_t peer, uint32_t target, const char *text, uint32_t receivedAtMs)
+    // Returns false for a replay or local echo of an already stored packet.
+    bool addIncoming(uint32_t packetId, uint32_t peer, uint32_t target, const char *text, uint32_t receivedAtMs)
     {
-        add(target, peer, text, receivedAtMs, false);
+        return add(packetId, peer, target, peer, text, receivedAtMs, false);
     }
 
-    void addOutgoing(uint32_t target, const char *text, uint32_t sentAtMs)
+    bool addOutgoing(uint32_t packetId, uint32_t origin, uint32_t target, const char *text, uint32_t sentAtMs)
     {
-        add(target, target, text, sentAtMs, true);
+        return add(packetId, origin, target, target, text, sentAtMs, true);
     }
 
     uint8_t countForTarget(uint32_t target) const
@@ -58,9 +61,15 @@ class MessageStore {
     // private message content to U184 flash or StickS3 storage.
     static constexpr uint8_t kCapacity = 32;
 
-    void add(uint32_t target, uint32_t peer, const char *text, uint32_t receivedAtMs, bool outgoing)
+    bool add(uint32_t packetId, uint32_t origin, uint32_t target, uint32_t peer, const char *text, uint32_t receivedAtMs,
+             bool outgoing)
     {
+        if (packetId != 0 && containsPacket(packetId, origin)) {
+            return false;
+        }
         MessageRecord &record = records_[next_];
+        record.packetId = packetId;
+        record.origin = origin;
         record.target = target;
         record.peer = peer;
         record.receivedAtMs = receivedAtMs;
@@ -70,6 +79,18 @@ class MessageStore {
         if (count_ < kCapacity) {
             ++count_;
         }
+        return true;
+    }
+
+    bool containsPacket(uint32_t packetId, uint32_t origin) const
+    {
+        for (uint8_t i = 0; i < count_; ++i) {
+            const MessageRecord *record = newestAt(i);
+            if (record != nullptr && record->packetId == packetId && record->origin == origin) {
+                return true;
+            }
+        }
+        return false;
     }
 
     const MessageRecord *newestAt(uint8_t index) const

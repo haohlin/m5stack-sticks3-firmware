@@ -10,6 +10,7 @@ enum class DebugCommand : uint8_t {
     RestoreCn470Defaults,
     EnterBridge,
     EnterFlashBridge,
+    EnterWifiBridge,
     CycleU184,
     Unknown,
 };
@@ -36,6 +37,9 @@ inline DebugCommand parseDebugCommand(const char *command)
     }
     if (strcmp(command, "flash-bridge") == 0) {
         return DebugCommand::EnterFlashBridge;
+    }
+    if (strcmp(command, "wifi-bridge") == 0) {
+        return DebugCommand::EnterWifiBridge;
     }
     if (strcmp(command, "cycle-u184") == 0) {
         return DebugCommand::CycleU184;

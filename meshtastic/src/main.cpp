@@ -2,14 +2,21 @@
 
 #include <M5Unified.h>
 #include <Preferences.h>
+#include <time.h>
 
 #include "debug_command.h"
 #include "device_settings.h"
+#include "display_sleep.h"
+#include "dual_button_bridge_gesture.h"
+#include "message_transcript.h"
+#include "node_last_heard.h"
 #include "notification_tones.h"
+#include "quick_replies.h"
 #include "radio_profile.h"
 #include "u184_client.h"
 #include "u184_power_cycle.h"
 #include "ui_model.h"
+#include "wifi_phone_bridge.h"
 
 namespace {
 
@@ -39,23 +46,20 @@ constexpr uint16_t kOutgoingBubbleColor = 0x210d;
 static_assert(kStatusTextX + kStatusTextMaxCharacters * 6 <= kPortraitWidth - kBatteryWidth - 2,
               "Status text must fit beside battery icon");
 
-constexpr const char *kTemplates[] = {
-    "OK",          "Received",    "On my way", "Need help",   "Please reply", "Range test",
-    "Copy that",   "Stand by",    "ETA 5 min", "All clear",   "Call me",
-};
-
-enum class Mode : uint8_t { Ui, Bridge, FlashBridge, Recovery };
+enum class Mode : uint8_t { Ui, Bridge, FlashBridge, Recovery, WifiBridge };
 
 Mode mode = Mode::Ui;
 UiModel uiModel;
 U184Client u184;
 M5Canvas uiCanvas(&M5.Display);
 DeviceSettings deviceSettings;
+WifiPhoneBridge wifiPhoneBridge;
+DisplaySleepController displaySleep;
 bool displayDirty = true;
 bool aHoldFired = false;
 bool bHoldFired = false;
-bool recoveryModeHoldFired = false;
 bool recoveryBootHoldFired = false;
+DualButtonBridgeGesture dualButtonBridgeGesture;
 uint32_t lastDebugReportMs = 0;
 uint32_t lastStatusBarRefreshMs = 0;
 uint32_t lastNodeRefreshMs = 0;
@@ -77,9 +81,16 @@ DeviceSetting selectedDeviceSetting()
     return static_cast<DeviceSetting>(uiModel.setupIndex());
 }
 
+uint32_t currentWallClockEpoch()
+{
+    const time_t wallClock = time(nullptr);
+    return wallClock > 0 ? static_cast<uint32_t>(wallClock) : 0;
+}
+
 void applyDeviceSettings()
 {
-    M5.Display.setBrightness(displayBrightness(deviceSettings.brightnessPercent));
+    M5.Display.setBrightness(displayBrightness(displaySleep.effectiveBrightnessPercent(deviceSettings.brightnessPercent)));
+    M5.Speaker.setVolume(deviceSettings.notificationVolume);
     if (!deviceSettings.ringEnabled) {
         M5.Speaker.stop(0);
     }
@@ -95,6 +106,7 @@ void loadDeviceSettings()
     DeviceSettings stored;
     stored.brightnessPercent = preferences.getUChar("bright", stored.brightnessPercent);
     stored.ringEnabled = preferences.getBool("ring", stored.ringEnabled);
+    stored.notificationVolume = preferences.getUChar("vol", stored.notificationVolume);
     stored.sendTone = static_cast<RingTone>(preferences.getUChar("send", static_cast<uint8_t>(stored.sendTone)));
     stored.receiveTone = static_cast<RingTone>(preferences.getUChar("recv", static_cast<uint8_t>(stored.receiveTone)));
     preferences.end();
@@ -110,33 +122,9 @@ void saveDeviceSettings()
     }
     preferences.putUChar("bright", deviceSettings.brightnessPercent);
     preferences.putBool("ring", deviceSettings.ringEnabled);
+    preferences.putUChar("vol", deviceSettings.notificationVolume);
     preferences.putUChar("send", static_cast<uint8_t>(deviceSettings.sendTone));
     preferences.putUChar("recv", static_cast<uint8_t>(deviceSettings.receiveTone));
-    preferences.end();
-}
-
-void loadFavoriteNodes()
-{
-    FavoriteNodes stored;
-    Preferences preferences;
-    if (preferences.begin(kSettingsNamespace, true)) {
-        if (preferences.getBytesLength("favnodes") == FavoriteNodes::storageSize()) {
-            preferences.getBytes("favnodes", &stored, FavoriteNodes::storageSize());
-            stored.normalize();
-        }
-        preferences.end();
-    }
-    u184.setFavoriteNodes(stored);
-}
-
-void saveFavoriteNodes()
-{
-    Preferences preferences;
-    if (!preferences.begin(kSettingsNamespace, false)) {
-        return;
-    }
-    const FavoriteNodes &stored = u184.favoriteNodes();
-    preferences.putBytes("favnodes", &stored, FavoriteNodes::storageSize());
     preferences.end();
 }
 
@@ -274,6 +262,8 @@ void adjustSelectedDeviceSetting()
         playNotificationTone(NotificationTone::MessageQueued);
     } else if (deviceSettings.ringEnabled && setting == DeviceSetting::ReceiveTone) {
         playNotificationTone(NotificationTone::IncomingMessage);
+    } else if (deviceSettings.ringEnabled && setting == DeviceSetting::NotificationVolume) {
+        playNotificationTone(NotificationTone::MessageQueued);
     }
 }
 
@@ -284,6 +274,9 @@ const char *linkState()
     }
     if (mode == Mode::Recovery) {
         return "REC";
+    }
+    if (mode == Mode::WifiBridge) {
+        return "TCP";
     }
     return u184.ready() ? "OK" : "..";
 }
@@ -368,11 +361,19 @@ void drawChatList()
             snprintf(preview, sizeof(preview), "%s: %s", actor, latest->text);
             clippedText(6, y + 12, preview, latest->outgoing ? TFT_CYAN : TFT_GREEN, 1, 20);
         }
-        char state[24] = {};
-        snprintf(state, sizeof(state), "%s  %u text%s", index == 0 ? "PRIMARY" : (active ? "ACTIVE" : "SAVED"),
-                 static_cast<unsigned>(u184.messageCountForTarget(target)),
+        char state[31] = {};
+        char age[8] = {};
+        if (index != 0) {
+            const U184Node *node = u184.targetNodeAt(index, now);
+            if (node != nullptr) {
+                describeU184RelativeAge(node->lastHeard, node->lastLivePacketMs, now,
+                                        currentWallClockEpoch(), age, sizeof(age));
+            }
+        }
+        snprintf(state, sizeof(state), "%s %s  %u text%s", index == 0 ? "PRIMARY" : (u184.targetIsFavorite(index, now) ? "FAVORITE" : "ACTIVE"),
+                 index == 0 ? "" : age, static_cast<unsigned>(u184.messageCountForTarget(target)),
                  u184.messageCountForTarget(target) == 1 ? "" : "s");
-        text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
+        clippedText(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1, 20);
     }
     drawFooter("A OPEN  B SCROLL", "A hold BACK / B FAST");
 }
@@ -382,7 +383,7 @@ void drawRootChats()
     const uint32_t now = millis();
     const MessageRecord *latest = u184.newestMessage();
     text(4, 29, "CHATS", TFT_CYAN, 2);
-    text(4, 52, "Primary + saved nodes", TFT_LIGHTGREY, 1);
+    text(4, 52, "Primary + fav/active", TFT_LIGHTGREY, 1);
     line(66);
     if (latest == nullptr) {
         text(6, 84, "No messages yet", TFT_YELLOW, 1);
@@ -397,7 +398,7 @@ void drawRootChats()
              static_cast<unsigned>(u184.activeNodeCount(now)));
     text(6, 157, summary, TFT_LIGHTGREY, 1);
     text(6, 176, "B opens scrollable chat list", TFT_DARKGREY, 1);
-    drawFooter("A TAB", "B CHATS / A hold USB");
+    drawFooter("A TAB", "B CHATS / A+B USB");
 }
 
 void drawRootMesh()
@@ -405,7 +406,7 @@ void drawRootMesh()
     const uint32_t now = millis();
     text(4, 29, "MESH", TFT_CYAN, 2);
     line(52);
-    text(6, 57, u184.ready() ? "NODES  B opens full list" : "U184 CONNECTING", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
+    text(6, 57, u184.ready() ? "NODES  B opens filtered list" : "U184 CONNECTING", u184.ready() ? TFT_GREEN : TFT_YELLOW, 1);
     const uint8_t visibleCount = u184.visibleNodeCount(now);
     const uint8_t previewCount = visibleCount > 4 ? 4 : visibleCount;
     for (uint8_t i = 0; i < previewCount; ++i) {
@@ -421,7 +422,7 @@ void drawRootMesh()
         }
     }
     if (previewCount == 0) {
-        text(7, 84, "Waiting for NodeDB", TFT_DARKGREY, 1);
+        text(7, 84, "Waiting for discovered nodes", TFT_DARKGREY, 1);
     }
     drawFooter("A TAB", "B NODE LIST");
 }
@@ -492,7 +493,7 @@ void drawNodeList()
     snprintf(title, sizeof(title), "NODES %u  FAV %u", static_cast<unsigned>(u184.visibleRemoteNodeCount(now)),
              static_cast<unsigned>(u184.favoriteNodes().count()));
     text(4, 28, title, TFT_CYAN, 1);
-    text(4, 40, "FAV saved; active <1h", TFT_DARKGREY, 1);
+    text(4, 40, "FAV + ACTIVE <1H", TFT_DARKGREY, 1);
     line(51);
 
     if (count == 0) {
@@ -524,8 +525,10 @@ void drawNodeList()
         } else if (node->favorite && !u184.isNodeActive(*node, now)) {
             snprintf(state, sizeof(state), "FAVORITE OFFLINE");
         } else {
-            snprintf(state, sizeof(state), "%s  SNR %.1f", node->favorite ? "FAVORITE" : "ACTIVE",
-                     static_cast<double>(node->snr));
+            char age[8] = {};
+            describeU184RelativeAge(node->lastHeard, node->lastLivePacketMs, now, currentWallClockEpoch(), age,
+                                    sizeof(age));
+            snprintf(state, sizeof(state), "%s %s", node->favorite ? "FAVORITE" : "DISCOVERED NODE", age);
         }
         text(6, y + 24, state, focused ? TFT_YELLOW : TFT_DARKGREY, 1);
     }
@@ -553,38 +556,39 @@ void drawNodeDetails()
     snprintf(type, sizeof(type), "%s / %s", hardware, roleName(node->role));
     clippedText(5, 72, type, TFT_WHITE, 1, 20);
     char link[31] = {};
-    snprintf(link, sizeof(link), "%s  SNR %.1f  %s", node->viaMqtt ? "MQTT" : "LoRa", static_cast<double>(node->snr),
-             node->hasHopsAway ? "hops known" : "hops unknown");
+    snprintf(link, sizeof(link), "%s  %s", node->viaMqtt ? "MQTT" : "LoRa",
+             node->hasHopsAway ? "hop count known" : "hop count unknown");
     clippedText(5, 86, link, TFT_LIGHTGREY, 1, 20);
     if (node->hasHopsAway) {
         char hops[22] = {};
         snprintf(hops, sizeof(hops), "Hops: %u", static_cast<unsigned>(node->hopsAway));
         text(5, 100, hops, TFT_LIGHTGREY, 1);
     }
-    text(5, 114, node->isMine ? "This U184" : (active ? "Active: heard within 1 hour" : "Favorite: saved offline"),
+    text(5, 114, node->isMine ? "This U184" : (active ? "Active within 1h" : "Favorite offline"),
          node->isMine ? TFT_LIGHTGREY : (active ? TFT_GREEN : TFT_ORANGE), 1);
+    char lastHeard[24] = {};
+    describeU184LastSeen(node->lastHeard, node->lastLivePacketMs, millis(), currentWallClockEpoch(), lastHeard,
+                         sizeof(lastHeard));
+    text(5, 128, lastHeard, TFT_DARKGREY, 1);
     if (node->hasPosition) {
         char position[31] = {};
         snprintf(position, sizeof(position), "Pos %.4f, %.4f", static_cast<double>(node->latitudeI) / 10000000.0,
                  static_cast<double>(node->longitudeI) / 10000000.0);
-        clippedText(5, 128, position, TFT_WHITE, 1, 21);
+        clippedText(5, 142, position, TFT_WHITE, 1, 21);
     } else {
-        text(5, 128, "Position: unavailable", TFT_DARKGREY, 1);
+        text(5, 142, "Position: unavailable", TFT_DARKGREY, 1);
     }
     const float distanceKm = u184.distanceToMineKm(node->nodeNum);
     if (distanceKm >= 0.0f) {
         char distance[26] = {};
         snprintf(distance, sizeof(distance), "Distance: %.1f km", static_cast<double>(distanceKm));
-        text(5, 142, distance, TFT_WHITE, 1);
+        text(5, 156, distance, TFT_WHITE, 1);
     } else {
-        text(5, 142, "Distance: no local fix", TFT_DARKGREY, 1);
+        text(5, 156, "Distance: no local fix", TFT_DARKGREY, 1);
     }
-    if (node->hasDeviceMetrics) {
-        char power[25] = {};
-        snprintf(power, sizeof(power), "Node power: %u%% %.2fV", static_cast<unsigned>(node->batteryLevel),
-                 static_cast<double>(node->voltage));
-        text(5, 156, power, TFT_LIGHTGREY, 1);
-    }
+    char messageCount[25] = {};
+    snprintf(messageCount, sizeof(messageCount), "Messages: %u", static_cast<unsigned>(u184.messageCountForTarget(node->nodeNum)));
+    text(5, 170, messageCount, TFT_LIGHTGREY, 1);
     drawFooter(node->isMine ? "A PRIMARY CHAT" : "A OPEN CHAT",
                node->isMine ? "A hold BACK" : (node->favorite ? "A hold BACK / B UNFAV" : "A hold BACK / B FAV"));
 }
@@ -617,10 +621,12 @@ void drawConversation()
         text(8, 87, "Press A to reply.", TFT_WHITE, 1);
     } else {
         for (uint8_t row = 0; row < kTranscriptRows; ++row) {
-            const uint8_t index = static_cast<uint8_t>((uiModel.messageIndex() + row) % count);
-            const MessageRecord *message = u184.messageForTarget(target, index);
-            if (message != nullptr) {
+            uint8_t index = 0;
+            if (transcriptIndexForRow(uiModel.messageIndex(), row, count, index)) {
+                const MessageRecord *message = u184.messageForTarget(target, index);
+                if (message != nullptr) {
                 drawMessageBubble(58 + row * 49, *message);
+                }
             }
         }
     }
@@ -638,7 +644,7 @@ void drawReplyComposer()
     clippedText(4, 28, title, TFT_CYAN, 1, 20);
     text(4, 40, "SELECT CANNED TEXT", TFT_DARKGREY, 1);
     line(51);
-    const uint8_t templateCount = sizeof(kTemplates) / sizeof(kTemplates[0]);
+    const uint8_t templateCount = quickReplyCount();
     const uint8_t first = firstVisibleIndex(uiModel.templateIndex(), templateCount, kTemplateRows);
     for (uint8_t rowIndex = 0; rowIndex < kTemplateRows && first + rowIndex < templateCount; ++rowIndex) {
         const uint8_t i = first + rowIndex;
@@ -648,7 +654,7 @@ void drawReplyComposer()
             uiCanvas.fillRoundRect(3, y - 2, uiCanvas.width() - 6, 18, 3, kFocusedRowColor);
         }
         char row[26] = {};
-        snprintf(row, sizeof(row), "%c %s", selected ? '>' : ' ', kTemplates[i]);
+        snprintf(row, sizeof(row), "%c %s", selected ? '>' : ' ', quickReplyAt(i));
         text(7, y, row, selected ? TFT_GREEN : TFT_WHITE, 1);
     }
     drawFooter("A SEND  B NEXT", "A hold BACK / B FAST");
@@ -679,9 +685,30 @@ void drawRadio()
     text(4, 89, value, TFT_WHITE, 1);
     snprintf(value, sizeof(value), "PRIMARY %s", u184.primaryChannelName());
     clippedText(4, 113, value, TFT_GREEN, 1, 20);
-    text(4, 128, "Change: USB bridge/WebUI", TFT_LIGHTGREY, 1);
+    text(4, 128, "Change: WiFi bridge/USB", TFT_LIGHTGREY, 1);
     text(4, 184, u184.lastStatus(), TFT_DARKGREY, 1);
     drawFooter("A TAB  B SETUP", "U184 owns radio config");
+}
+
+void drawRootWifi()
+{
+    const WifiPhoneBridgeConfig config = wifiPhoneBridgeConfig();
+    text(4, 29, "WI-FI", TFT_CYAN, 2);
+    text(4, 52, "IPHONE TCP BRIDGE", TFT_LIGHTGREY, 1);
+    line(66);
+    text(6, 80, "AP OFF", TFT_YELLOW, 1);
+    char value[30] = {};
+    snprintf(value, sizeof(value), "SSID %s", config.ssid);
+    text(6, 98, value, TFT_WHITE, 1);
+    snprintf(value, sizeof(value), "PASS %s", config.password);
+    text(6, 114, value, TFT_WHITE, 1);
+    snprintf(value, sizeof(value), "TCP %u.%u.%u.%u:%u", static_cast<unsigned>(config.ip[0]),
+             static_cast<unsigned>(config.ip[1]), static_cast<unsigned>(config.ip[2]),
+             static_cast<unsigned>(config.ip[3]), static_cast<unsigned>(config.port));
+    text(6, 130, value, TFT_WHITE, 1);
+    text(6, 157, "Known password: nearby", TFT_ORANGE, 1);
+    text(6, 176, "B opens WiFi menu", TFT_DARKGREY, 1);
+    drawFooter("A TAB", "B WIFI MENU");
 }
 
 void drawSetupRow(int16_t y, uint8_t index, const char *label, const char *value)
@@ -704,13 +731,42 @@ void drawSetup()
     char brightness[8] = {};
     snprintf(brightness, sizeof(brightness), "%u%%", static_cast<unsigned>(deviceSettings.brightnessPercent));
     drawSetupRow(60, 0, "BRIGHT", brightness);
-    drawSetupRow(88, 1, "RING", deviceSettings.ringEnabled ? "ON" : "OFF");
-    drawSetupRow(116, 2, "SEND", ringToneName(deviceSettings.sendTone));
-    drawSetupRow(144, 3, "RECV", ringToneName(deviceSettings.receiveTone));
+    drawSetupRow(85, 1, "RING", deviceSettings.ringEnabled ? "ON" : "OFF");
+    drawSetupRow(110, 2, "VOLUME", notificationVolumeName(deviceSettings.notificationVolume));
+    drawSetupRow(135, 3, "SEND", ringToneName(deviceSettings.sendTone));
+    drawSetupRow(160, 4, "RECV", ringToneName(deviceSettings.receiveTone));
 
-    text(7, 177, "SEND: queued + ACK", TFT_DARKGREY, 1);
-    text(7, 190, "RECV: new message", TFT_DARKGREY, 1);
+    text(7, 184, "Dim 10s, off 5s later", TFT_DARKGREY, 1);
+    text(7, 197, "First press wakes only", TFT_DARKGREY, 1);
     drawFooter("A CHANGE  B NEXT", "Tone: A change plays it");
+}
+
+void drawWifiMenu()
+{
+    text(4, 28, "WI-FI", TFT_CYAN, 2);
+    text(4, 45, "IPHONE TCP", TFT_DARKGREY, 1);
+    line(52);
+
+    const bool startSelected = uiModel.wifiMenuIndex() == 0;
+    if (startSelected) {
+        uiCanvas.fillRoundRect(3, 59, uiCanvas.width() - 6, 21, 3, kFocusedRowColor);
+    }
+    text(7, 63, startSelected ? "> START IPHONE BRIDGE" : "  START IPHONE BRIDGE",
+         startSelected ? TFT_GREEN : TFT_WHITE, 1);
+    const bool backSelected = uiModel.wifiMenuIndex() == 1;
+    if (backSelected) {
+        uiCanvas.fillRoundRect(3, 87, uiCanvas.width() - 6, 21, 3, kFocusedRowColor);
+    }
+    text(7, 91, backSelected ? "> BACK" : "  BACK", backSelected ? TFT_GREEN : TFT_WHITE, 1);
+
+    const WifiPhoneBridgeConfig config = wifiPhoneBridgeConfig();
+    char value[30] = {};
+    snprintf(value, sizeof(value), "AP %s", config.ssid);
+    text(7, 124, value, TFT_LIGHTGREY, 1);
+    snprintf(value, sizeof(value), "PASS %s", config.password);
+    text(7, 140, value, TFT_LIGHTGREY, 1);
+    text(7, 170, "Phone controls U184", TFT_ORANGE, 1);
+    drawFooter("A SELECT  B NEXT", "A hold BACK");
 }
 
 void drawBridge()
@@ -721,7 +777,28 @@ void drawBridge()
     text(4, 84, "Web / CLI config", TFT_WHITE, 1);
     text(4, 116, "Close client first.", TFT_ORANGE, 1);
     text(4, 132, mode == Mode::FlashBridge ? "Auto-return after flash" : "Hold A: chat UI", TFT_YELLOW, 1);
-    drawFooter("RAW UART ACTIVE", "A hold UI / A+B REC");
+    drawFooter("RAW UART ACTIVE", "A hold UI / A+B 3s REC");
+}
+
+void drawWifiBridge()
+{
+    const WifiPhoneBridgeConfig config = wifiPhoneBridgeConfig();
+    text(4, 30, "WIFI TCP", TFT_GREEN, 2);
+    line(52);
+    char value[30] = {};
+    snprintf(value, sizeof(value), "SSID %s", config.ssid);
+    text(4, 67, value, TFT_WHITE, 1);
+    snprintf(value, sizeof(value), "PASS %s", config.password);
+    text(4, 83, value, TFT_WHITE, 1);
+    snprintf(value, sizeof(value), "%u.%u.%u.%u:%u", static_cast<unsigned>(config.ip[0]),
+             static_cast<unsigned>(config.ip[1]), static_cast<unsigned>(config.ip[2]),
+             static_cast<unsigned>(config.ip[3]), static_cast<unsigned>(config.port));
+    text(4, 99, value, TFT_CYAN, 1);
+    text(4, 122, wifiPhoneBridge.clientConnected() ? "IPHONE CONNECTED" : "WAITING FOR IPHONE",
+         wifiPhoneBridge.clientConnected() ? TFT_GREEN : TFT_YELLOW, 1);
+    text(4, 140, "Manual TCP in app", TFT_LIGHTGREY, 1);
+    text(4, 156, "U184 owned by phone", TFT_ORANGE, 1);
+    drawFooter("A hold STOP", "A+B USB / A+B 3s REC");
 }
 
 void drawRecovery()
@@ -744,6 +821,8 @@ void drawUi()
         drawBridge();
     } else if (mode == Mode::Recovery) {
         drawRecovery();
+    } else if (mode == Mode::WifiBridge) {
+        drawWifiBridge();
     } else if (uiModel.level() == UiLevel::ChatList) {
         drawChatList();
     } else if (uiModel.level() == UiLevel::Conversation) {
@@ -756,6 +835,8 @@ void drawUi()
         drawNodeDetails();
     } else if (uiModel.level() == UiLevel::Setup) {
         drawSetup();
+    } else if (uiModel.level() == UiLevel::WifiMenu) {
+        drawWifiMenu();
     } else {
         switch (uiModel.page()) {
         case UiPage::Chats:
@@ -767,6 +848,9 @@ void drawUi()
         case UiPage::Radio:
             drawRadio();
             break;
+        case UiPage::Wifi:
+            drawRootWifi();
+            break;
         }
     }
     uiCanvas.pushSprite(0, 0);
@@ -775,6 +859,7 @@ void drawUi()
 
 void enterUiMode()
 {
+    wifiPhoneBridge.stop();
     mode = Mode::Ui;
     lastReadyState = false;
     lastNodeRevision = 0;
@@ -784,9 +869,31 @@ void enterUiMode()
 
 void enterRawBridge(Mode nextMode)
 {
+    wifiPhoneBridge.stop();
     mode = nextMode;
     Serial1.begin(kU184Baud, SERIAL_8N1, kU184RxPin, kU184TxPin);
     flashBridgeLastUsbByteMs = millis();
+    displayDirty = true;
+}
+
+void enterWifiBridge()
+{
+    // Stop standalone PhoneAPI before exposing U184 to an iPhone. Restarting
+    // the UART also discards incomplete standalone frames before raw relay.
+    Serial1.end();
+    Serial1.begin(kU184Baud, SERIAL_8N1, kU184RxPin, kU184TxPin);
+    while (Serial1.available()) {
+        Serial1.read();
+    }
+    if (!wifiPhoneBridge.start()) {
+        Serial.println("[HOST] WIFI_BRIDGE_START_FAILED");
+        Serial.flush();
+        enterUiMode();
+        return;
+    }
+    mode = Mode::WifiBridge;
+    Serial.println("[HOST] WIFI_BRIDGE_READY");
+    Serial.flush();
     displayDirty = true;
 }
 
@@ -846,6 +953,18 @@ void pumpBridge()
     }
 }
 
+void pumpWifiBridge()
+{
+    const bool phoneWasConnected = wifiPhoneBridge.clientConnected();
+    if (!wifiPhoneBridge.loop(Serial1)) {
+        Serial.println("[HOST] WIFI_BRIDGE_CLOSED");
+        Serial.flush();
+        enterUiMode();
+    } else if (phoneWasConnected != wifiPhoneBridge.clientConnected()) {
+        displayDirty = true;
+    }
+}
+
 void execute(UiAction action)
 {
     switch (action) {
@@ -856,7 +975,6 @@ void execute(UiAction action)
     case UiAction::ToggleFavorite: {
         const U184Node *node = u184.visibleNode(uiModel.nodeIndex(), millis());
         if (node != nullptr && u184.toggleFavorite(*node)) {
-            saveFavoriteNodes();
             syncUiModel(millis());
         }
         break;
@@ -878,7 +996,7 @@ void execute(UiAction action)
         char name[37] = {};
         bool active = false;
         if (selectedTarget(target, name, sizeof(name), active) &&
-            u184.sendTextToTarget(kTemplates[uiModel.templateIndex()], target)) {
+            u184.sendTextToTarget(quickReplyAt(uiModel.templateIndex()), target)) {
             uiModel.finishReply();
         }
         break;
@@ -886,11 +1004,15 @@ void execute(UiAction action)
     case UiAction::AdjustSetupSetting:
         adjustSelectedDeviceSetting();
         break;
+    case UiAction::ToggleWifiBridge:
+        enterWifiBridge();
+        return;
     case UiAction::OpenUsbBridge:
         enterRawBridge(Mode::Bridge);
         return;
     case UiAction::OpenReplyComposer:
     case UiAction::OpenSetup:
+    case UiAction::OpenWifiMenu:
     case UiAction::None:
         break;
     }
@@ -899,17 +1021,17 @@ void execute(UiAction action)
 
 void handleButtons()
 {
+    const uint32_t now = millis();
     const bool aActive = M5.BtnA.isPressed() || M5.BtnA.isHolding();
     const bool bActive = M5.BtnB.isPressed() || M5.BtnB.isHolding();
-
-    if (aActive && bActive && !recoveryModeHoldFired && M5.BtnA.pressedFor(kRecoveryModeHoldMs) &&
-        M5.BtnB.pressedFor(kRecoveryModeHoldMs)) {
-        recoveryModeHoldFired = true;
-        enterRawBridge(Mode::Recovery);
+    const bool anyButtonActive = aActive || bActive;
+    if (displaySleep.noteUserInput(anyButtonActive, now) == DisplaySleepAction::Wake) {
+        applyDeviceSettings();
+        displayDirty = true;
         return;
     }
-    if (!aActive || !bActive) {
-        recoveryModeHoldFired = false;
+    if (displaySleep.consumeWakeInput(anyButtonActive)) {
+        return;
     }
 
     if (mode == Mode::Recovery) {
@@ -924,6 +1046,19 @@ void handleButtons()
         if (M5.BtnA.wasClicked()) {
             enterRawBridge(Mode::Bridge);
         }
+        return;
+    }
+
+    const DualButtonBridgeAction bridgeAction = dualButtonBridgeGesture.update(
+        aActive && bActive, M5.BtnA.pressedFor(kRecoveryModeHoldMs) && M5.BtnB.pressedFor(kRecoveryModeHoldMs));
+    if (bridgeAction == DualButtonBridgeAction::OpenRecoveryBridge) {
+        enterRawBridge(Mode::Recovery);
+        return;
+    }
+    if (bridgeAction == DualButtonBridgeAction::OpenUsbBridge) {
+        aHoldFired = false;
+        bHoldFired = false;
+        enterRawBridge(Mode::Bridge);
         return;
     }
 
@@ -945,7 +1080,6 @@ void handleButtons()
     }
 
     const bool bHoldWasFired = bHoldFired;
-    const uint32_t now = millis();
     if (bActive && M5.BtnB.pressedFor(kHoldMs) && (!bHoldFired || static_cast<uint32_t>(now - lastBScrollMs) >= kFastScrollRepeatMs)) {
         bHoldFired = true;
         lastBScrollMs = now;
@@ -961,6 +1095,14 @@ void handleButtons()
     }
     if (M5.BtnB.wasClicked() && !bHoldWasFired && !bHoldFired) {
         execute(uiModel.tapB());
+    }
+}
+
+void updateDisplaySleep()
+{
+    const DisplaySleepAction action = displaySleep.update(millis());
+    if (action == DisplaySleepAction::Dim || action == DisplaySleepAction::Off) {
+        applyDeviceSettings();
     }
 }
 
@@ -1038,12 +1180,15 @@ void pollDebugCommand()
             case DebugCommand::EnterFlashBridge:
                 enterRawBridgeFromDebug(Mode::FlashBridge);
                 return;
+            case DebugCommand::EnterWifiBridge:
+                enterWifiBridge();
+                return;
             case DebugCommand::CycleU184:
                 powerCycleU184();
                 Serial.println("[HOST] U184_POWER_CYCLED");
                 break;
             case DebugCommand::Unknown:
-                Serial.println("[U184] commands: status nodes send restore-cn470-defaults bridge flash-bridge cycle-u184");
+                Serial.println("[U184] commands: status nodes send restore-cn470-defaults bridge flash-bridge wifi-bridge cycle-u184");
                 break;
             }
             debugCommandLength = 0;
@@ -1064,10 +1209,8 @@ void setup()
     config.clear_display = true;
     config.internal_spk = true;
     M5.begin(config);
-    M5.Speaker.setVolume(64);
     M5.Display.setRotation(0);
     loadDeviceSettings();
-    loadFavoriteNodes();
     uiCanvas.setColorDepth(16);
     uiCanvas.createSprite(M5.Display.width(), M5.Display.height());
     uiCanvas.setTextWrap(false, false);
@@ -1129,9 +1272,6 @@ void loop()
             lastNodeRevision = u184.nodeRevision();
             displayDirty = true;
         }
-        if (u184.takeFavoriteNodesChanged()) {
-            saveFavoriteNodes();
-        }
         if (u184.refreshingNodes()) {
             // Start next periodic refresh 30 seconds after this snapshot has
             // finished, not from its initial request time.
@@ -1145,11 +1285,14 @@ void loop()
             lastStatusBarRefreshMs = now;
             displayDirty = true;
         }
+    } else if (mode == Mode::WifiBridge) {
+        pumpWifiBridge();
     } else {
         pumpBridge();
     }
 
-    if (displayDirty) {
+    updateDisplaySleep();
+    if (displayDirty && displaySleep.state() != DisplaySleepState::Off) {
         drawUi();
     }
 }

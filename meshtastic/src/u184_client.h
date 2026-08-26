@@ -43,8 +43,8 @@ class U184Client {
     // Writes CN470 defaults only after an explicit developer-console request.
     bool restoreCn470Defaults();
 
-    // NodeDB stays complete for diagnostics. The standalone UI exposes U184,
-    // saved favourite nodes, then active remote nodes, with ten remote rows.
+    // NodeDB stays complete for diagnostics. Compact UI exposes U184
+    // favourites plus remote nodes active during last hour.
     uint8_t nodeCount() const { return nodeCount_; }
     const U184Node *node(uint8_t index) const { return index < nodeCount_ ? &nodes_[index] : nullptr; }
     uint8_t knownRemoteNodeCount() const;
@@ -55,7 +55,8 @@ class U184Client {
     uint8_t targetCount(uint32_t now) const;
     uint8_t activeNodeCount(uint32_t now) const;
     bool isNodeActive(const U184Node &node, uint32_t now) const { return nodeIsActive(node, now); }
-    void setFavoriteNodes(const FavoriteNodes &favorites);
+    const U184Node *targetNodeAt(uint8_t index, uint32_t now) const;
+    bool targetIsFavorite(uint8_t index, uint32_t now) const;
     const FavoriteNodes &favoriteNodes() const { return favorites_; }
     bool toggleFavorite(const U184Node &node);
     bool takeFavoriteNodesChanged();
@@ -112,11 +113,11 @@ class U184Client {
     void commitNodeRefresh();
     void addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uint8_t &count);
     void updateNodeIdentity(uint32_t nodeNum, const meshtastic_User &user, uint32_t now);
-    void markNodeLive(uint32_t nodeNum, uint32_t now);
+    bool markNodeLive(uint32_t nodeNum, uint32_t now);
     bool nodeIsActive(const U184Node &node, uint32_t now) const;
     const U184Node *visibleRemoteNode(uint8_t index, uint32_t now) const;
     const U184Node *nodeForNumber(uint32_t nodeNum) const;
-    void refreshFavoriteNodes(bool rememberResolvedNames);
+    void refreshFavoriteNodes();
 
     Handshake handshake_ = Handshake::Idle;
     uint32_t handshakeDeadlineMs_ = 0;

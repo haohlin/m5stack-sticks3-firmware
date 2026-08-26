@@ -4,6 +4,7 @@
 
 #include "channel_diagnostics.h"
 #include "node_display_name.h"
+#include "node_visibility.h"
 #include "notification_tones.h"
 #include "radio_profile.h"
 #include "target_route.h"
@@ -31,7 +32,7 @@ void U184Client::begin(int8_t rxPin, int8_t txPin, uint32_t baud)
     frameSize_ = 0;
     nodeCount_ = 0;
     stagedNodeCount_ = 0;
-    refreshFavoriteNodes(false);
+    refreshFavoriteNodes();
     nodeRefreshInProgress_ = false;
     nodeRevision_ = 0;
     initialNodeRefreshPending_ = false;
@@ -185,7 +186,7 @@ bool U184Client::sendTextToTarget(const char *text, uint32_t target)
     toRadio.packet = packet;
     const bool sent = sendToRadio(toRadio);
     if (sent) {
-        messages_.addOutgoing(target, text, millis());
+        messages_.addOutgoing(packet.id, myNodeNum_, target, text, millis());
         lastQueuedMessageId_ = packet.id;
         if (targetWantsAcknowledgement(target)) {
             pendingDirectMessageId_ = packet.id;
@@ -196,34 +197,28 @@ bool U184Client::sendTextToTarget(const char *text, uint32_t target)
     return sent;
 }
 
-void U184Client::setFavoriteNodes(const FavoriteNodes &favorites)
-{
-    favorites_ = favorites;
-    favorites_.normalize();
-    favoriteNodesChanged_ = false;
-    refreshFavoriteNodes(false);
-}
-
 bool U184Client::toggleFavorite(const U184Node &node)
 {
-    if (node.isMine || node.nodeNum == 0) {
+    if (!ready() || sessionPasskey_.size != sizeof(sessionPasskey_.bytes) || node.isMine || node.nodeNum == 0) {
+        setStatus("admin session unavailable");
         return false;
     }
-    bool changed = false;
-    if (favorites_.contains(node.nodeNum)) {
-        changed = favorites_.remove(node.nodeNum);
-        setStatus(changed ? "favorite removed" : "favorite error");
+
+    meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_default;
+    admin.which_payload_variant = node.favorite ? meshtastic_AdminMessage_remove_favorite_node_tag
+                                                  : meshtastic_AdminMessage_set_favorite_node_tag;
+    if (node.favorite) {
+        admin.remove_favorite_node = node.nodeNum;
     } else {
-        changed = favorites_.add(node.nodeNum, node.longName, node.shortName);
-        setStatus(changed ? "favorite saved" : "favorite list full");
+        admin.set_favorite_node = node.nodeNum;
     }
-    if (!changed) {
-        return false;
+    admin.session_passkey = sessionPasskey_;
+    const bool sent = sendAdmin(admin);
+    setStatus(sent ? "favorite sync requested" : "favorite sync failed");
+    if (sent) {
+        requestNodes();
     }
-    favoriteNodesChanged_ = true;
-    refreshFavoriteNodes(false);
-    ++nodeRevision_;
-    return true;
+    return sent;
 }
 
 bool U184Client::takeFavoriteNodesChanged()
@@ -294,7 +289,7 @@ const U184Node *U184Client::visibleRemoteNode(uint8_t index, uint32_t now) const
     }
     for (uint8_t i = 0; i < nodeCount_ && visible < kMaxVisibleRemoteNodes; ++i) {
         const U184Node &node = nodes_[i];
-        if (!node.isMine && !node.favorite && nodeIsActive(node, now)) {
+        if (!node.favorite && shouldDisplayU184Node(node.isMine, node.favorite, nodeIsActive(node, now))) {
             if (visible++ == index) {
                 return &node;
             }
@@ -303,26 +298,20 @@ const U184Node *U184Client::visibleRemoteNode(uint8_t index, uint32_t now) const
     return nullptr;
 }
 
-void U184Client::refreshFavoriteNodes(bool rememberResolvedNames)
+void U184Client::refreshFavoriteNodes()
 {
     for (uint8_t index = 0; index < kMaxVisibleRemoteNodes; ++index) {
         memset(&staleFavoriteNodes_[index], 0, sizeof(staleFavoriteNodes_[index]));
     }
+    FavoriteNodes sourceFavorites;
     for (uint8_t i = 0; i < nodeCount_; ++i) {
         U184Node &node = nodes_[i];
-        node.favorite = !node.isMine && favorites_.contains(node.nodeNum);
         node.staleFavorite = false;
         if (node.favorite) {
-            const FavoriteNode *saved = favorites_.find(node.nodeNum);
-            const bool hasResolvedName = node.shortName[0] != '\0' || strcmp(node.longName, "Unknown node") != 0;
-            if (rememberResolvedNames && hasResolvedName && favorites_.update(node.nodeNum, node.longName, node.shortName)) {
-                favoriteNodesChanged_ = true;
-            } else if (!hasResolvedName && saved != nullptr) {
-                snprintf(node.longName, sizeof(node.longName), "%s", saved->longName);
-                snprintf(node.shortName, sizeof(node.shortName), "%s", saved->shortName);
-            }
+            sourceFavorites.add(node.nodeNum, node.longName, node.shortName);
         }
     }
+    favorites_ = sourceFavorites;
     for (uint8_t favoriteIndex = 0; favoriteIndex < favorites_.count(); ++favoriteIndex) {
         const FavoriteNode *favorite = favorites_.at(favoriteIndex);
         if (favorite == nullptr || nodeForNumber(favorite->nodeNum) != nullptr) {
@@ -371,6 +360,17 @@ const U184Node *U184Client::visibleNode(uint8_t index, uint32_t now) const
 uint8_t U184Client::targetCount(uint32_t now) const
 {
     return static_cast<uint8_t>(1 + visibleRemoteNodeCount(now));
+}
+
+const U184Node *U184Client::targetNodeAt(uint8_t index, uint32_t now) const
+{
+    return index == 0 ? nullptr : visibleRemoteNode(index - 1, now);
+}
+
+bool U184Client::targetIsFavorite(uint8_t index, uint32_t now) const
+{
+    const U184Node *node = targetNodeAt(index, now);
+    return node != nullptr && node->favorite;
 }
 
 uint8_t U184Client::activeNodeCount(uint32_t now) const
@@ -576,7 +576,7 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
     switch (fromRadio.which_payload_variant) {
     case meshtastic_FromRadio_my_info_tag:
         myNodeNum_ = fromRadio.my_info.my_node_num;
-        refreshFavoriteNodes(false);
+        refreshFavoriteNodes();
         break;
     case meshtastic_FromRadio_node_info_tag: {
         const meshtastic_NodeInfo &source = fromRadio.node_info;
@@ -586,7 +586,7 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
             addNode(source, stagedNodes_, stagedNodeCount_);
         } else if (handshake_ == Handshake::Ready) {
             addNode(source, nodes_, nodeCount_);
-            refreshFavoriteNodes(true);
+            refreshFavoriteNodes();
             ++nodeRevision_;
         }
         break;
@@ -653,7 +653,7 @@ void U184Client::consumeFrame(uint32_t now, const uint8_t *payload, size_t lengt
         nodeRefreshInProgress_ = false;
         initialNodeRefreshPending_ = false;
         sessionPasskey_.size = 0;
-        refreshFavoriteNodes(false);
+        refreshFavoriteNodes();
         setStatus("U184 rebooted");
         break;
     default:
@@ -666,8 +666,10 @@ void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet
     if (packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
         return;
     }
-    if (ready() && packet.from != 0) {
-        markNodeLive(packet.from, now);
+    if (ready() && packet.from != 0 && !markNodeLive(packet.from, now)) {
+        // Sender is already known by U184. Pull its authoritative NodeInfo
+        // now instead of waiting for periodic refresh or a text payload.
+        requestNodes();
     }
     if (packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP) {
         meshtastic_Routing routing = meshtastic_Routing_init_default;
@@ -690,9 +692,10 @@ void U184Client::consumePacket(uint32_t now, const meshtastic_MeshPacket &packet
         latestText_[length] = '\0';
         nodeDisplayName(packet.from, latestFrom_, sizeof(latestFrom_));
         const uint32_t target = messageTargetForIncoming(packet.to, packet.from);
-        messages_.addIncoming(packet.from, target, latestText_, now);
-        latestReceivedMs_ = now;
-        setStatus("message received");
+        if (messages_.addIncoming(packet.id, packet.from, target, latestText_, now)) {
+            latestReceivedMs_ = now;
+            setStatus("message received");
+        }
     } else if (packet.decoded.portnum == meshtastic_PortNum_NODEINFO_APP) {
         meshtastic_User user = meshtastic_User_init_default;
         pb_istream_t stream = pb_istream_from_buffer(packet.decoded.payload.bytes, packet.decoded.payload.size);
@@ -751,7 +754,7 @@ void U184Client::commitNodeRefresh()
     memcpy(nodes_, stagedNodes_, sizeof(nodes_));
     nodeCount_ = stagedNodeCount_;
     nodeRefreshInProgress_ = false;
-    refreshFavoriteNodes(true);
+    refreshFavoriteNodes();
     if (changed) {
         ++nodeRevision_;
     }
@@ -783,6 +786,7 @@ void U184Client::addNode(const meshtastic_NodeInfo &source, U184Node *nodes, uin
     node.hasHopsAway = source.has_hops_away;
     node.hopsAway = source.hops_away;
     node.isMine = source.num == myNodeNum_;
+    node.favorite = u184FavoriteFlag(node.isMine, source.is_favorite);
     node.hasPosition = source.has_position && source.position.has_latitude_i && source.position.has_longitude_i;
     node.latitudeI = source.position.latitude_i;
     node.longitudeI = source.position.longitude_i;
@@ -836,20 +840,21 @@ void U184Client::updateNodeIdentity(uint32_t nodeNum, const meshtastic_User &use
         describeNodeDisplayName(nullptr, node->shortName, node->longName, sizeof(node->longName));
     }
     node->lastLivePacketMs = now;
-    refreshFavoriteNodes(true);
+    refreshFavoriteNodes();
     if (changed) {
         ++nodeRevision_;
     }
 }
 
-void U184Client::markNodeLive(uint32_t nodeNum, uint32_t now)
+bool U184Client::markNodeLive(uint32_t nodeNum, uint32_t now)
 {
     for (uint8_t i = 0; i < nodeCount_; ++i) {
         if (nodes_[i].nodeNum == nodeNum) {
             nodes_[i].lastLivePacketMs = now;
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 void U184Client::setStatus(const char *text)

@@ -10,7 +10,7 @@ flowchart LR
     mac[Mac development host] -->|USB CDC| stick[M5StickS3<br/>portrait host UI]
     stick -->|Port C UART, 115200 8N1| u184[U184 / RAK3172-E<br/>Meshtastic node]
     u184 <-->|LoRa configured on U184| mesh[Meshtastic peers]
-    phone[Meshtastic phone app] <-->|Bluetooth / local node| mesh
+    phone[Meshtastic iPhone app] <-->|Wi-Fi TCP 4403| stick
 ```
 
 ## What lives here
@@ -50,10 +50,21 @@ RAK's official sender; it is not a custom YMODEM implementation.
 - Persistent compact status bar: battery, connection, active/known node count,
   unread-text bell.
 - Portrait chats, node list/details, and live U184 radio state; no refresh flicker.
-- A: root tabs/enter. B: contextual scroll/action. Hold A: return. Hold B:
-  fast scroll. See [`meshtastic/README.md`](meshtastic/README.md).
+- A: `Chats → Mesh → Radio → Wi-Fi` tabs/enter. B: contextual scroll/action.
+  Hold A: return. Hold B: fast scroll. Short A+B: normal USB bridge; hold A+B
+  three seconds: guarded RUI recovery. See [`meshtastic/README.md`](meshtastic/README.md).
+- Wi-Fi page starts an offline WPA2 AP (`StickS3-Mesh`, password `19961028`)
+  and one raw Meshtastic TCP session at `192.168.4.1:4403`. iPhone controls
+  U184 directly over that session. AP stays enabled across iPhone TCP
+  reconnects until Hold A exits Wi-Fi bridge mode.
 - U184 owns radio/channel/MQTT configuration. Web Serial or CLI changes persist
   in U184 storage; StickS3 reads and displays them without rewriting defaults.
+- Chat/node pickers keep U184 favourites plus non-favourites active within the
+  last hour. Node ages use compact relative time; offline favourites remain.
+- Display settings provide 5/25/50/75% brightness, notification volume, five
+  original mobile-style tone patterns, and 23 canned replies. Screen dims
+  after 10 seconds, turns backlight off five seconds later; first button press
+  wakes only.
 - `restore-cn470-defaults` is an explicit developer recovery command, never a
   boot or reconnect action.
 

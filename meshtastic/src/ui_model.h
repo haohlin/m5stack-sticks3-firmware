@@ -3,12 +3,14 @@
 
 #include <stdint.h>
 
+#include "quick_replies.h"
+
 // Root pages are quick information tabs. ChatList is one scrollable list:
 // primary channel at index zero followed by remote nodes. NodeList exposes
 // per-node hardware and mesh data without mixing it into conversation history.
-enum class UiPage : uint8_t { Chats, Mesh, Radio };
+enum class UiPage : uint8_t { Chats, Mesh, Radio, Wifi };
 
-enum class UiLevel : uint8_t { Root, ChatList, Conversation, ReplyComposer, NodeList, NodeDetails, Setup };
+enum class UiLevel : uint8_t { Root, ChatList, Conversation, ReplyComposer, NodeList, NodeDetails, Setup, WifiMenu };
 
 enum class UiAction : uint8_t {
     None,
@@ -21,6 +23,8 @@ enum class UiAction : uint8_t {
     ToggleFavorite,
     OpenSetup,
     AdjustSetupSetting,
+    OpenWifiMenu,
+    ToggleWifiBridge,
     OpenUsbBridge,
 };
 
@@ -45,6 +49,7 @@ class UiModel {
     uint8_t templateIndex() const { return templateIndex_; }
     uint8_t messageIndex() const { return messageIndex_; }
     uint8_t setupIndex() const { return setupIndex_; }
+    uint8_t wifiMenuIndex() const { return wifiMenuIndex_; }
 
     void setTargetCount(uint8_t value)
     {
@@ -81,7 +86,7 @@ class UiModel {
     UiAction tapA()
     {
         if (level_ == UiLevel::Root) {
-            page_ = static_cast<UiPage>((static_cast<uint8_t>(page_) + 1) % 3);
+            page_ = static_cast<UiPage>((static_cast<uint8_t>(page_) + 1) % 4);
             return UiAction::None;
         }
         if (level_ == UiLevel::ChatList) {
@@ -107,6 +112,13 @@ class UiModel {
         if (level_ == UiLevel::Setup) {
             return UiAction::AdjustSetupSetting;
         }
+        if (level_ == UiLevel::WifiMenu) {
+            if (wifiMenuIndex_ == 0) {
+                return UiAction::ToggleWifiBridge;
+            }
+            level_ = UiLevel::Root;
+            return UiAction::None;
+        }
         return UiAction::SendSelectedTemplate;
     }
 
@@ -122,6 +134,11 @@ class UiModel {
             if (page_ == UiPage::Mesh) {
                 level_ = UiLevel::NodeList;
                 return UiAction::OpenNodeList;
+            }
+            if (page_ == UiPage::Wifi) {
+                level_ = UiLevel::WifiMenu;
+                wifiMenuIndex_ = 0;
+                return UiAction::OpenWifiMenu;
             }
             level_ = UiLevel::Setup;
             setupIndex_ = 0;
@@ -139,6 +156,8 @@ class UiModel {
             nodeIndex_ = static_cast<uint8_t>((nodeIndex_ + 1) % nodeCount_);
         } else if (level_ == UiLevel::Setup) {
             setupIndex_ = static_cast<uint8_t>((setupIndex_ + 1) % kSetupSettingCount);
+        } else if (level_ == UiLevel::WifiMenu) {
+            wifiMenuIndex_ = static_cast<uint8_t>((wifiMenuIndex_ + 1) % kWifiMenuItemCount);
         }
         return UiAction::None;
     }
@@ -149,7 +168,7 @@ class UiModel {
     UiAction fastScroll()
     {
         if (level_ == UiLevel::ChatList || level_ == UiLevel::Conversation || level_ == UiLevel::ReplyComposer ||
-            level_ == UiLevel::NodeList || level_ == UiLevel::Setup) {
+            level_ == UiLevel::NodeList || level_ == UiLevel::Setup || level_ == UiLevel::WifiMenu) {
             return tapB();
         }
         return UiAction::None;
@@ -158,7 +177,7 @@ class UiModel {
     UiAction holdA()
     {
         if (level_ == UiLevel::Root) {
-            return UiAction::OpenUsbBridge;
+            return UiAction::None;
         }
         if (level_ == UiLevel::ReplyComposer) {
             level_ = replyReturnLevel_;
@@ -200,8 +219,9 @@ class UiModel {
         templateIndex_ = 0;
     }
 
-    static constexpr uint8_t kTemplateCount = 11;
-    static constexpr uint8_t kSetupSettingCount = 4;
+    static constexpr uint8_t kTemplateCount = quickReplyCount();
+    static constexpr uint8_t kSetupSettingCount = 5;
+    static constexpr uint8_t kWifiMenuItemCount = 2;
     UiPage page_ = UiPage::Chats;
     UiLevel level_ = UiLevel::Root;
     UiLevel replyReturnLevel_ = UiLevel::Conversation;
@@ -214,4 +234,5 @@ class UiModel {
     uint8_t templateIndex_ = 0;
     uint8_t messageIndex_ = 0;
     uint8_t setupIndex_ = 0;
+    uint8_t wifiMenuIndex_ = 0;
 };
