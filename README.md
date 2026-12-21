@@ -97,4 +97,6 @@ pinned Meshtastic fork.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+The firmware remains under [GPL-3.0-or-later](LICENSE). Haohan Lin licenses
+his independent design work, including the standalone UI preview, under
+[MITNC-1.0](MITNC-1.0.txt).
